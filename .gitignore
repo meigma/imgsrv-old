@@ -74,6 +74,7 @@ docs/.docusaurus/
 *.swp
 
 # Agent protocol
+.windsurf/
 .agents/
 .claude/
 .journal/
