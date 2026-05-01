@@ -6,9 +6,10 @@ image uploads, record immutable image versions, store image artifacts in a
 content-addressed store, and expose metadata that Incus can consume as a remote
 image source.
 
-Status: early implementation and repository scaffolding. The initial Go service
-entrypoint and scaffolded HTTP API exist; publishing, storage, and worker logic
-has not landed yet. The current product direction is captured in [DESIGN.md](DESIGN.md).
+Status: early implementation. The service entrypoint, scaffolded HTTP API,
+SQLite schema, filesystem CAS, and direct CAS blob serving exist; publishing
+and worker logic has not landed yet. The current product direction is captured
+in [DESIGN.md](DESIGN.md).
 
 ## Repository Layout
 
@@ -43,10 +44,20 @@ Run the scaffolded API locally:
 go run ./cmd/imgsrv start
 ```
 
-The server stores local development state under `.imgsrv/` by default and
-creates `.imgsrv/state/imgsrv.db` on startup after applying embedded database
-migrations. Use `--data-dir` or `IMGSRV_DATA_DIR` to place service state,
-future staging files, and CAS data elsewhere.
+The server stores local development state under `.imgsrv/` by default. Startup
+creates `.imgsrv/state/imgsrv.db` after applying embedded database migrations
+and prepares `.imgsrv/cas/` for immutable blobs. Use `--data-dir` or
+`IMGSRV_DATA_DIR` to place service state, future staging files, and CAS data
+elsewhere.
+
+Direct CAS serving is enabled by default for sharded immutable blob paths:
+
+```text
+/cas/sha256/<first-two-hex>/<64-char-sha256>
+```
+
+Use `--serve-cas=false` or `IMGSRV_SERVE_CAS=false` when a reverse proxy serves
+the CAS volume directly.
 
 Server logging defaults to plaintext `slog` records at `info` verbosity. Use
 `--log-format json` or `IMGSRV_LOG_FORMAT=json` for JSON logs, and use
