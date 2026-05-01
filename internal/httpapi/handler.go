@@ -12,10 +12,7 @@ import (
 )
 
 const (
-	notImplementedProblemType = "https://imgsrv.meigma.dev/problems/not-implemented"
-	immutableCacheControl     = "public, max-age=31536000, immutable"
-	octetStreamMediaType      = "application/octet-stream"
-	problemMediaType          = "application/problem+json"
+	problemMediaType = "application/problem+json"
 )
 
 // HandlerOptions configures the HTTP API adapter.
@@ -68,52 +65,6 @@ func NewHandler(options HandlerOptions) http.Handler {
 	return options.Telemetry.WrapHTTPHandler(handler)
 }
 
-func serveCASBlob(store *cas.Store) http.HandlerFunc {
-	return func(writer http.ResponseWriter, request *http.Request) {
-		digest, err := cas.ParseSHA256Digest(request.PathValue("digest"))
-		if err != nil || request.PathValue("prefix") != digest.Shard() {
-			http.NotFound(writer, request)
-
-			return
-		}
-
-		file, err := store.OpenBlob(digest)
-		if err != nil {
-			if cas.IsNotFound(err) || cas.IsNonRegular(err) || cas.IsInvalidDigest(err) {
-				http.NotFound(writer, request)
-
-				return
-			}
-
-			http.Error(writer, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-
-			return
-		}
-		defer closeBlob(file)
-
-		info, err := file.Stat()
-		if err != nil {
-			http.Error(writer, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-
-			return
-		}
-
-		writer.Header().Set("Cache-Control", immutableCacheControl)
-		writer.Header().Set("Content-Type", octetStreamMediaType)
-		http.ServeContent(writer, request, digest.String(), info.ModTime(), file)
-	}
-}
-
-func notImplemented(writer http.ResponseWriter, request *http.Request) {
-	writeProblem(writer, request, Problem{
-		Type:     notImplementedProblemType,
-		Title:    http.StatusText(http.StatusNotImplemented),
-		Status:   http.StatusNotImplemented,
-		Detail:   "This endpoint is scaffolded but not implemented yet.",
-		Instance: request.URL.RequestURI(),
-	})
-}
-
 func writeProblem(writer http.ResponseWriter, _ *http.Request, problem Problem) {
 	writer.Header().Set("Content-Type", problemMediaType)
 	writer.WriteHeader(problem.Status)
@@ -121,10 +72,6 @@ func writeProblem(writer http.ResponseWriter, _ *http.Request, problem Problem) 
 	if err := json.NewEncoder(writer).Encode(problem); err != nil {
 		return
 	}
-}
-
-func closeBlob(file interface{ Close() error }) {
-	_ = file.Close()
 }
 
 func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
