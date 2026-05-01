@@ -1,0 +1,166 @@
+package catalog
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/meigma/imgsrv/internal/cas"
+)
+
+func TestJobStateValidate(t *testing.T) {
+	require.NoError(t, JobPublishing.Validate())
+
+	err := JobState("queued").Validate()
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrInvalid)
+}
+
+func TestArtifactTypeValidate(t *testing.T) {
+	require.NoError(t, ArtifactRootDisk.Validate())
+
+	err := ArtifactType("manifest").Validate()
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrInvalid)
+}
+
+func TestAliasTypeValidate(t *testing.T) {
+	require.NoError(t, AliasMutable.Validate())
+
+	err := AliasType("channel").Validate()
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrInvalid)
+}
+
+func TestCASPathForDigest(t *testing.T) {
+	digest, err := cas.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	require.NoError(t, err)
+
+	path, err := CASPathForDigest(digest)
+
+	require.NoError(t, err)
+	assert.Equal(t, "cas/sha256/aa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", path)
+}
+
+func TestImageArtifactValidateRejectsMismatchedCASPath(t *testing.T) {
+	digest, err := cas.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	require.NoError(t, err)
+
+	err = ImageArtifact{
+		Type:                  ArtifactIncusMetadata,
+		BlobDigest:            digest,
+		SourceSHA256:          digest,
+		SizeBytes:             123,
+		CASPath:               "cas/sha256/bb/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		SimplestreamsItemName: "incus.tar.xz",
+		SimplestreamsFType:    "incus.tar.xz",
+	}.Validate()
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrInvalid)
+}
+
+func TestCompletePublicationInputValidateRequiresSplitVMArtifactSet(t *testing.T) {
+	digest, err := cas.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	require.NoError(t, err)
+	casPath, err := CASPathForDigest(digest)
+	require.NoError(t, err)
+
+	input := CompletePublicationInput{
+		JobID: "job_01",
+		Image: ImageVersion{
+			ID: "img_01",
+			Identity: Identity{
+				Name:         "ubuntu",
+				Version:      "1",
+				Architecture: "x86_64",
+				Variant:      "default",
+			},
+			SimplestreamsArchitecture: "amd64",
+			ImageType:                 ImageTypeVirtualMachine,
+			SimplestreamsSerial:       "20260501_1",
+			SimplestreamsProductKey:   "imgsrv:ubuntu:1:amd64:default",
+			IncusFingerprint:          "fingerprint",
+		},
+		Artifacts: []ImageArtifact{
+			{
+				Type:                  ArtifactIncusMetadata,
+				BlobDigest:            digest,
+				SourceSHA256:          digest,
+				SizeBytes:             123,
+				CASPath:               casPath,
+				SimplestreamsItemName: "incus.tar.xz",
+				SimplestreamsFType:    "incus.tar.xz",
+			},
+		},
+		CompletedAt: time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC),
+	}
+
+	err = input.Validate()
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrInvalid)
+}
+
+func TestCompletePublicationInputValidateRequiresVersionAlias(t *testing.T) {
+	input := testCompletePublicationInput(t)
+	input.Aliases = nil
+
+	err := input.Validate()
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrInvalid)
+}
+
+func testCompletePublicationInput(t *testing.T) CompletePublicationInput {
+	t.Helper()
+
+	metadataDigest, err := cas.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	require.NoError(t, err)
+	rootDigest, err := cas.ParseSHA256Digest("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	require.NoError(t, err)
+	metadataPath, err := CASPathForDigest(metadataDigest)
+	require.NoError(t, err)
+	rootPath, err := CASPathForDigest(rootDigest)
+	require.NoError(t, err)
+	identity := Identity{Name: "ubuntu", Version: "1", Architecture: "x86_64", Variant: "default"}
+
+	return CompletePublicationInput{
+		JobID: "job_01",
+		Image: ImageVersion{
+			ID:                        "img_01",
+			Identity:                  identity,
+			SimplestreamsArchitecture: "amd64",
+			ImageType:                 ImageTypeVirtualMachine,
+			SimplestreamsSerial:       "20260501_1",
+			SimplestreamsProductKey:   "imgsrv:ubuntu:1:amd64:default",
+			IncusFingerprint:          "fingerprint",
+		},
+		Artifacts: []ImageArtifact{
+			{
+				Type:                  ArtifactIncusMetadata,
+				BlobDigest:            metadataDigest,
+				SourceSHA256:          metadataDigest,
+				SizeBytes:             123,
+				CASPath:               metadataPath,
+				SimplestreamsItemName: "incus.tar.xz",
+				SimplestreamsFType:    "incus.tar.xz",
+			},
+			{
+				Type:                  ArtifactRootDisk,
+				BlobDigest:            rootDigest,
+				SourceSHA256:          rootDigest,
+				SizeBytes:             456,
+				CASPath:               rootPath,
+				SimplestreamsItemName: "disk.qcow2",
+				SimplestreamsFType:    "disk-kvm.img",
+			},
+		},
+		Aliases: []AliasAssignment{
+			{Name: identity.VersionAlias(), Type: AliasVersion, MovementID: "move_version"},
+		},
+		CompletedAt: time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC),
+	}
+}
