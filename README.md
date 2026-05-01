@@ -1,75 +1,81 @@
-# PROJECT_NAME
+# imgsrv
 
-> Template note: replace every `ALL_CAPS` placeholder in this file before publishing or sharing the repository.
+`imgsrv` is an Incus image publishing service for operating a private
+simplestreams-compatible image server. It is intended to accept authenticated
+image uploads, record immutable image versions, store image artifacts in a
+content-addressed store, and expose metadata that Incus can consume as a remote
+image source.
 
-`PROJECT_NAME` is `PROJECT_SUMMARY`.
-It is intended for `PRIMARY_USE_CASE` and is maintained by `AUTHOR_NAME` or `ORGANIZATION_NAME`.
+Status: early design and repository scaffolding. The service implementation has
+not landed yet; the current product direction is captured in [DESIGN.md](DESIGN.md).
 
-## Quick Start
+## Repository Layout
 
-Replace this section with the shortest working path for a new user.
+- [DESIGN.md](DESIGN.md) — design draft for the initial service shape.
+- [docs/](docs/) — Docusaurus source for <https://imgsrv.meigma.dev>.
+- [scripts/configure_github_repo.py](scripts/configure_github_repo.py) —
+  helper for applying [.github/repository-settings.toml](.github/repository-settings.toml).
+- [.github/workflows/ci.yml](.github/workflows/ci.yml) — CI entry point.
 
-### Prerequisites
+## Local Development
 
-- `REPLACE_ME_RUNTIME_OR_LANGUAGE`
-- `REPLACE_ME_REQUIRED_TOOLING`
-- `REPLACE_ME_EXTERNAL_DEPENDENCIES`
+Prerequisites:
 
-### Install
+- Node.js `22.22.2`, matching [.nvmrc](.nvmrc).
+- `npm`.
+- Moon, for repository-level task orchestration.
 
-```sh
-REPLACE_ME_INSTALL_COMMAND
-```
-
-### Run
-
-```sh
-REPLACE_ME_START_COMMAND
-```
-
-## Usage
-
-Replace this section with the most common workflow for the repository.
+Install and run the documentation site locally:
 
 ```sh
-REPLACE_ME_PRIMARY_COMMAND_OR_ENTRYPOINT
+cd docs
+npm ci
+npm run start
 ```
 
-Expected result:
+Build the documentation site:
 
-- `REPLACE_ME_EXPECTED_OUTPUT_OR_BEHAVIOR`
+```sh
+cd docs
+npm run build
+```
 
-## Configuration
+Run the repository CI contract locally:
 
-Document the minimum configuration needed to use the project.
-
-- `REPLACE_ME_ENV_VAR_NAME`: `REPLACE_ME_ENV_VAR_DESCRIPTION`
-- `REPLACE_ME_CONFIG_FILE`: `REPLACE_ME_CONFIG_FILE_PURPOSE`
+```sh
+moon ci --summary minimal
+```
 
 ## Documentation
 
-- Main docs: `REPLACE_ME_DOCS_URL_OR_PATH`
-- Examples: `REPLACE_ME_EXAMPLES_URL_OR_PATH`
-- Architecture notes: `REPLACE_ME_ARCHITECTURE_DOC_URL_OR_PATH`
+- Project docs: <https://imgsrv.meigma.dev>
+- Repository: <https://github.com/meigma/imgsrv>
+- Design draft: [DESIGN.md](DESIGN.md)
 
 ## Support
 
-Use `REPLACE_ME_SUPPORT_CHANNEL` for questions and general support.
-Use `REPLACE_ME_BUG_REPORT_CHANNEL` for non-security bug reports.
+Use [GitHub Discussions](https://github.com/meigma/imgsrv/discussions) for
+questions and general discussion. Use
+[GitHub Issues](https://github.com/meigma/imgsrv/issues) for non-security bug
+reports and feature requests.
+
 Do not report vulnerabilities in public channels. See [SECURITY.md](SECURITY.md).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines, local setup expectations, and pull request workflow.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines, local setup
+expectations, and pull request workflow.
 
 ## Security
 
-See [SECURITY.md](SECURITY.md) for supported versions and the private vulnerability reporting path.
+See [SECURITY.md](SECURITY.md) for supported versions and the private
+vulnerability reporting path.
 
 ## License
 
-Replace this section with the actual license name and add the corresponding `LICENSE` file to the repository.
+`imgsrv` is licensed under either of:
 
-Example:
+- [Apache License, Version 2.0](LICENSE-APACHE)
+- [MIT License](LICENSE-MIT)
 
-`PROJECT_NAME` is licensed under the `REPLACE_ME_LICENSE_NAME`.
+at your option.

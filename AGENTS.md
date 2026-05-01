@@ -302,7 +302,7 @@ Rules:
 ## Completion Criteria
 
 - Run the narrow task checks while iterating, but a change is not complete until
-  `moon ci` passes from the platform repository root.
+  `moon ci` passes from the imgsrv repository root.
 - Keep `moon.yml` aligned with the actual development contract for
   this module. If new generated artifacts, test fixtures, or to
 <!-- END ai-protocol -->
