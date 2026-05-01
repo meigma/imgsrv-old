@@ -100,7 +100,7 @@ The v1 architecture deliberately starts with:
 - an in-process worker
 - one active publication by default
 - SQLite state
-- staged files and CAS on one data volume
+- staged files and imgsrv's local filesystem CAS on one data volume by default
 - direct CAS serving, with optional reverse-proxy offload
 
 Separate worker services, distributed queues, external databases, richer policy,

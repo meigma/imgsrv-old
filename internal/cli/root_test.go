@@ -107,6 +107,20 @@ func TestStartCommandRejectsInvalidCASDirBeforeStartingServer(t *testing.T) {
 	assert.NotContains(t, err.Error(), "start api server")
 }
 
+func TestStartCommandReadsCASBlobURLFromEnvironment(t *testing.T) {
+	t.Setenv("IMGSRV_CAS_BLOB_URL", "unknown://bucket")
+
+	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand.SetArgs([]string{"start", "--data-dir", t.TempDir(), "--listen", "127.0.0.1:-1"})
+
+	err := rootCommand.ExecuteContext(context.Background())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "open cas")
+	assert.Contains(t, err.Error(), "unknown://bucket")
+	assert.NotContains(t, err.Error(), "start api server")
+}
+
 func TestStartCommandReadsDataDirFromEnvironment(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "not-a-directory")
 	require.NoError(t, os.WriteFile(dataDir, []byte("not a directory"), 0o600))

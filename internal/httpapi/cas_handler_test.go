@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	_ "gocloud.dev/blob/memblob" // register mem:// CAS blob URLs for HTTP tests.
 
 	"github.com/meigma/imgsrv/internal/cas"
 )
@@ -193,10 +195,10 @@ func TestStaticCASRouteRejectsInvalidPaths(t *testing.T) {
 	}
 }
 
-func openTestCASStore(t *testing.T) *cas.Store {
+func openTestCASStore(t *testing.T) cas.Store {
 	t.Helper()
 
-	store, err := cas.Open(cas.Config{Dir: filepath.Join(t.TempDir(), "cas")})
+	store, err := cas.Open(context.Background(), cas.Config{BlobURL: "mem://"})
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		require.NoError(t, store.Close())
@@ -205,7 +207,7 @@ func openTestCASStore(t *testing.T) *cas.Store {
 	return store
 }
 
-func putTestCASBlob(t *testing.T, store *cas.Store) cas.Digest {
+func putTestCASBlob(t *testing.T, store cas.Store) cas.Digest {
 	t.Helper()
 
 	const content = "hello world"
@@ -213,7 +215,7 @@ func putTestCASBlob(t *testing.T, store *cas.Store) cas.Digest {
 	digest := digestForContent(t, content)
 	sourcePath := filepath.Join(t.TempDir(), "staged-blob")
 	require.NoError(t, os.WriteFile(sourcePath, []byte(content), 0o600))
-	_, err := store.Promote(sourcePath, digest)
+	_, err := store.Promote(context.Background(), sourcePath, digest)
 	require.NoError(t, err)
 
 	return digest

@@ -1,6 +1,7 @@
 package cas
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -8,8 +9,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
+	"path"
 	"sync"
+
+	"gocloud.dev/blob"
+	_ "gocloud.dev/blob/fileblob" // register explicit file:// CAS blob URLs.
 )
 
 const (
@@ -19,13 +23,22 @@ const (
 	digestHexLength = sha256.Size * 2
 	directoryPerm   = 0o700
 	filePerm        = 0o600
-	hashBufferSize  = 1 << 20
+	copyBufferSize  = 1 << 20
 )
 
-// Config configures a filesystem-backed CAS store.
+// Config configures a CAS store.
 type Config struct {
-	// Dir is the root directory that contains algorithm-specific blob trees.
+	// Dir is the root directory for imgsrv's local filesystem CAS adapter.
+	//
+	// The local adapter is intentionally not implemented with Go CDK fileblob:
+	// imgsrv's default local path needs same-filesystem hardlink promotion,
+	// fsync of file and parent directory state, and an *os.File reader so
+	// net/http can retain the kernel sendfile path for large image downloads.
 	Dir string
+
+	// BlobURL is a Go CDK blob bucket URL for explicit non-default CAS storage.
+	// When set, BlobURL takes precedence over Dir.
+	BlobURL string
 }
 
 // Digest is a validated lowercase sha256 digest.
@@ -36,45 +49,68 @@ type BlobInfo struct {
 	// Digest is the blob's sha256 digest.
 	Digest Digest
 
-	// RelativePath is the blob path relative to the CAS root.
+	// RelativePath is the canonical slash-separated blob key relative to the CAS root.
 	RelativePath string
 
 	// Size is the blob size in bytes.
 	Size int64
 }
 
-// Store owns filesystem access to immutable CAS blobs.
-type Store struct {
-	dir        string
-	root       *os.Root
-	hashBuffer sync.Pool
+// BlobReader reads a stored immutable blob.
+type BlobReader interface {
+	io.Reader
+	io.Seeker
+	io.Closer
 }
 
-// Open opens or creates a filesystem-backed CAS store.
-func Open(config Config) (*Store, error) {
-	if config.Dir == "" {
-		return nil, errors.New("cas directory is required")
-	}
-	if err := os.MkdirAll(filepath.Join(config.Dir, AlgorithmSHA256), directoryPerm); err != nil {
-		return nil, fmt.Errorf("prepare cas directory %q: %w", config.Dir, err)
+// Store is the application contract for immutable CAS blob storage.
+type Store interface {
+	// Promote copies a verified staged file into CAS without exposing mismatched content.
+	Promote(ctx context.Context, sourcePath string, digest Digest) (BlobInfo, error)
+
+	// OpenBlob opens a stored CAS blob for reading.
+	OpenBlob(ctx context.Context, digest Digest) (BlobReader, BlobInfo, error)
+
+	// Stat returns metadata for a stored CAS blob.
+	Stat(ctx context.Context, digest Digest) (BlobInfo, error)
+
+	// Close releases store resources.
+	Close() error
+}
+
+type copyBuffer struct {
+	pool sync.Pool
+}
+
+// Open opens a CAS store.
+//
+// When Config.BlobURL is set, Open uses the Go CDK blob adapter. Otherwise it
+// opens imgsrv's custom local filesystem adapter rooted at Config.Dir. The
+// custom local adapter exists because Go CDK's generic filesystem driver does
+// not preserve imgsrv's local durability and sendfile requirements.
+func Open(ctx context.Context, config Config) (Store, error) {
+	if config.BlobURL != "" {
+		bucket, err := blob.OpenBucket(ctx, config.BlobURL)
+		if err != nil {
+			return nil, fmt.Errorf("open cas blob bucket %q: %w", config.BlobURL, err)
+		}
+
+		return newBlobStore(bucket), nil
 	}
 
-	root, err := os.OpenRoot(config.Dir)
-	if err != nil {
-		return nil, fmt.Errorf("open cas root %q: %w", config.Dir, err)
-	}
+	return openLocalStore(config.Dir)
+}
 
-	return &Store{
-		dir:  config.Dir,
-		root: root,
-		hashBuffer: sync.Pool{
+func newCopyBuffer() copyBuffer {
+	return copyBuffer{
+		pool: sync.Pool{
 			New: func() any {
-				buf := make([]byte, hashBufferSize)
+				buf := make([]byte, copyBufferSize)
 
 				return &buf
 			},
 		},
-	}, nil
+	}
 }
 
 // ParseSHA256Digest validates a lowercase hex sha256 digest.
@@ -87,20 +123,17 @@ func ParseSHA256Digest(value string) (Digest, error) {
 			return "", invalidDigestError{value: value}
 		}
 	}
-	if _, err := hex.DecodeString(value); err != nil {
-		return "", invalidDigestError{value: value}
-	}
 
 	return Digest(value), nil
 }
 
-// BlobPath returns the path for a digest relative to the CAS root.
+// BlobPath returns the canonical slash-separated path for a digest relative to the CAS root.
 func BlobPath(digest Digest) (string, error) {
 	if err := validateDigest(digest); err != nil {
 		return "", err
 	}
 
-	return filepath.Join(AlgorithmSHA256, digest.Shard(), digest.String()), nil
+	return path.Join(AlgorithmSHA256, digest.Shard(), digest.String()), nil
 }
 
 // String returns the digest as lowercase hex.
@@ -111,139 +144,6 @@ func (digest Digest) String() string {
 // Shard returns the first two digest characters used as the shard directory.
 func (digest Digest) Shard() string {
 	return digest.String()[:2]
-}
-
-// Close releases the CAS root handle.
-func (store *Store) Close() error {
-	if store == nil || store.root == nil {
-		return nil
-	}
-
-	err := store.root.Close()
-	store.root = nil
-
-	return err
-}
-
-// Promote moves a verified staged file into CAS without overwriting an existing blob.
-//
-// The staged file is opened once and hashed, fchmod'd, and fsynced through the
-// resulting descriptor; only the final [os.Link] re-resolves sourcePath. A
-// residual TOCTOU window therefore exists between hash and link if anything
-// other than the service can write to the staging directory. Callers must keep
-// staging service-private (mode 0700, owned by the service uid).
-func (store *Store) Promote(sourcePath string, digest Digest) (BlobInfo, error) {
-	if err := store.ensureOpen(); err != nil {
-		return BlobInfo{}, err
-	}
-	if err := validateDigest(digest); err != nil {
-		return BlobInfo{}, err
-	}
-
-	if err := rejectStagedSymlink(sourcePath); err != nil {
-		return BlobInfo{}, err
-	}
-
-	file, err := os.Open(sourcePath)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return BlobInfo{}, notFoundPathError{path: sourcePath}
-		}
-
-		return BlobInfo{}, fmt.Errorf("open staged blob %q: %w", sourcePath, err)
-	}
-	defer closeFile(file)
-
-	info, err := file.Stat()
-	if err != nil {
-		return BlobInfo{}, fmt.Errorf("stat staged blob %q: %w", sourcePath, err)
-	}
-	if !info.Mode().IsRegular() {
-		return BlobInfo{}, nonRegularError{path: sourcePath}
-	}
-
-	if _, err := store.verifyReader(file, digest); err != nil {
-		return BlobInfo{}, err
-	}
-	if err := file.Chmod(filePerm); err != nil {
-		return BlobInfo{}, fmt.Errorf("set staged blob permissions %q: %w", sourcePath, err)
-	}
-	if err := file.Sync(); err != nil {
-		return BlobInfo{}, fmt.Errorf("fsync staged blob %q: %w", sourcePath, err)
-	}
-
-	return store.installFile(sourcePath, digest, info.Size())
-}
-
-// OpenBlob opens a stored CAS blob for reading.
-func (store *Store) OpenBlob(digest Digest) (*os.File, error) {
-	if err := store.ensureOpen(); err != nil {
-		return nil, err
-	}
-	if err := validateDigest(digest); err != nil {
-		return nil, err
-	}
-
-	relativePath, err := BlobPath(digest)
-	if err != nil {
-		return nil, err
-	}
-
-	file, err := store.root.Open(relativePath)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, notFoundError{digest: digest}
-		}
-
-		return nil, fmt.Errorf("open cas blob %q: %w", relativePath, err)
-	}
-
-	info, err := file.Stat()
-	if err != nil {
-		closeFile(file)
-
-		return nil, fmt.Errorf("stat cas blob %q: %w", relativePath, err)
-	}
-	if !info.Mode().IsRegular() {
-		closeFile(file)
-
-		return nil, nonRegularError{path: relativePath}
-	}
-
-	return file, nil
-}
-
-// Stat returns metadata for a stored CAS blob.
-func (store *Store) Stat(digest Digest) (BlobInfo, error) {
-	if err := store.ensureOpen(); err != nil {
-		return BlobInfo{}, err
-	}
-	if err := validateDigest(digest); err != nil {
-		return BlobInfo{}, err
-	}
-
-	relativePath, err := BlobPath(digest)
-	if err != nil {
-		return BlobInfo{}, err
-	}
-
-	info, err := store.root.Stat(relativePath)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return BlobInfo{}, notFoundError{digest: digest}
-		}
-
-		return BlobInfo{}, fmt.Errorf("stat cas blob %q: %w", relativePath, err)
-	}
-	if !info.Mode().IsRegular() {
-		return BlobInfo{}, nonRegularError{path: relativePath}
-	}
-
-	return BlobInfo{
-		Digest:       digest,
-		RelativePath: relativePath,
-		Size:         info.Size(),
-	}, nil
 }
 
 // IsNotFound reports whether err means a blob does not exist.
@@ -267,14 +167,6 @@ func IsInvalidDigest(err error) bool {
 	return errors.As(err, &invalid)
 }
 
-func (store *Store) ensureOpen() error {
-	if store == nil || store.root == nil {
-		return errors.New("cas store is not open")
-	}
-
-	return nil
-}
-
 func validateDigest(digest Digest) error {
 	_, err := ParseSHA256Digest(digest.String())
 
@@ -285,90 +177,13 @@ func isLowerHex(char rune) bool {
 	return char >= '0' && char <= '9' || char >= 'a' && char <= 'f'
 }
 
-func (store *Store) installFile(sourcePath string, digest Digest, size int64) (BlobInfo, error) {
-	relativePath, err := BlobPath(digest)
-	if err != nil {
-		return BlobInfo{}, err
-	}
-
-	shardRel := filepath.Join(AlgorithmSHA256, digest.Shard())
-	if err := store.root.MkdirAll(shardRel, directoryPerm); err != nil {
-		return BlobInfo{}, fmt.Errorf("prepare cas shard %q: %w", shardRel, err)
-	}
-
-	targetPath := filepath.Join(store.dir, relativePath)
-	linkErr := os.Link(sourcePath, targetPath)
-	if linkErr == nil {
-		// fsync the shard directory so the new dirent survives a crash; the
-		// staged file's data is already durable from Promote's file.Sync.
-		// macOS treats this as a no-op; Linux requires it for dirent durability.
-		if err := syncDir(filepath.Dir(targetPath)); err != nil {
-			return BlobInfo{}, err
-		}
-		if removeErr := os.Remove(sourcePath); removeErr != nil {
-			return BlobInfo{}, fmt.Errorf("remove promoted source blob %q: %w", sourcePath, removeErr)
-		}
-
-		return BlobInfo{
-			Digest:       digest,
-			RelativePath: relativePath,
-			Size:         size,
-		}, nil
-	}
-
-	if !errors.Is(linkErr, fs.ErrExist) {
-		return BlobInfo{}, fmt.Errorf("install cas blob %q: %w", relativePath, linkErr)
-	}
-
-	info, verifyErr := store.verifyExisting(digest)
-	if verifyErr != nil {
-		return BlobInfo{}, verifyErr
-	}
-	if removeErr := os.Remove(sourcePath); removeErr != nil {
-		return BlobInfo{}, fmt.Errorf("remove idempotent source blob %q: %w", sourcePath, removeErr)
-	}
-
-	return info, nil
-}
-
-func (store *Store) verifyExisting(digest Digest) (BlobInfo, error) {
-	file, err := store.OpenBlob(digest)
-	if err != nil {
-		return BlobInfo{}, err
-	}
-	defer closeFile(file)
-
-	size, err := store.verifyReader(file, digest)
-	if err != nil {
-		return BlobInfo{}, corruptBlobError{digest: digest, err: err}
-	}
-
-	relativePath, err := BlobPath(digest)
-	if err != nil {
-		return BlobInfo{}, err
-	}
-
-	return BlobInfo{
-		Digest:       digest,
-		RelativePath: relativePath,
-		Size:         size,
-	}, nil
-}
-
 // verifyReader reads from reader, hashes it with sha256, and returns the size
 // or a digest mismatch error. Hashing uses a pooled 1 MiB scratch buffer so
 // multi-MiB blobs do not pay the [io.Copy] default 32 KiB syscall tax.
-func (store *Store) verifyReader(reader io.Reader, digest Digest) (int64, error) {
+func (buffer *copyBuffer) verifyReader(reader io.Reader, digest Digest) (int64, error) {
 	hash := sha256.New()
 
-	bufPtr, ok := store.hashBuffer.Get().(*[]byte)
-	if !ok {
-		buf := make([]byte, hashBufferSize)
-		bufPtr = &buf
-	}
-	defer store.hashBuffer.Put(bufPtr)
-
-	size, err := io.CopyBuffer(hash, reader, *bufPtr)
+	size, err := buffer.copy(hash, reader)
 	if err != nil {
 		return 0, fmt.Errorf("read cas blob: %w", err)
 	}
@@ -381,33 +196,43 @@ func (store *Store) verifyReader(reader io.Reader, digest Digest) (int64, error)
 	return size, nil
 }
 
-func rejectStagedSymlink(path string) error {
-	info, err := os.Lstat(path)
+func (buffer *copyBuffer) copy(writer io.Writer, reader io.Reader) (int64, error) {
+	bufPtr, ok := buffer.pool.Get().(*[]byte)
+	if !ok {
+		buf := make([]byte, copyBufferSize)
+		bufPtr = &buf
+	}
+	defer buffer.pool.Put(bufPtr)
+
+	return io.CopyBuffer(writer, reader, *bufPtr)
+}
+
+func rejectStagedSymlink(sourcePath string) error {
+	info, err := os.Lstat(sourcePath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return notFoundPathError{path: path}
+			return notFoundPathError{path: sourcePath}
 		}
 
-		return fmt.Errorf("stat staged blob %q: %w", path, err)
+		return fmt.Errorf("stat staged blob %q: %w", sourcePath, err)
 	}
 	if !info.Mode().IsRegular() {
-		return nonRegularError{path: path}
+		return nonRegularError{path: sourcePath}
 	}
 
 	return nil
 }
 
-func syncDir(path string) error {
-	dir, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("open cas shard %q: %w", path, err)
-	}
-	defer closeFile(dir)
-	if err := dir.Sync(); err != nil {
-		return fmt.Errorf("fsync cas shard %q: %w", path, err)
+func removePromotedSource(sourcePath string) error {
+	if err := os.Remove(sourcePath); err != nil {
+		return fmt.Errorf("remove promoted source blob %q: %w", sourcePath, err)
 	}
 
 	return nil
+}
+
+func closeBlob(reader BlobReader) {
+	_ = reader.Close()
 }
 
 func closeFile(file *os.File) {

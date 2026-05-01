@@ -95,9 +95,10 @@ with different content.
 CAS blob removal must preserve the catalog invariants. A blob can be removed only
 when no non-tombstoned catalog record still references it.
 
-## Filesystem Layout
+## Default File-Backed Layout
 
-The data volume separates durable state, staging, and immutable blobs:
+The default local deployment separates durable state, staging, and immutable
+blobs on one data volume:
 
 ```text
 /data/imgsvr/
@@ -115,8 +116,11 @@ The data volume separates durable state, staging, and immutable blobs:
         bbb...
 ```
 
-Staging and CAS should live on the same mounted filesystem so the service can
-use rename-based promotion where possible.
+The application CAS storage contract is `internal/cas.Store`. The default
+runtime adapter is imgsrv's local filesystem CAS at `cas/`, preserving durable
+promotion and direct `*os.File` serving for large image downloads. Deployments
+can opt into explicit Go CDK blob URLs without changing public CAS paths, but
+each promised backend needs its own integration coverage.
 
 ## Content-Addressed Storage
 

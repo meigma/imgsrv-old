@@ -5,10 +5,12 @@ description: The runtime split between imgsvr, the reverse proxy, HTTPS, routing
 
 # Serving And Deployment Architecture
 
-The v1 deployment unit is a single Go service and one data volume. `imgsvr`
-serves the write API, generated simplestreams metadata, and CAS blobs directly.
-A reverse proxy is recommended for production TLS and routing, but it is not
-required for the core CAS serving contract.
+The default v1 deployment unit is a single Go service and one data volume.
+`imgsvr` serves the write API, generated simplestreams metadata, and CAS blobs
+directly. CAS storage is exposed through an internal store contract and defaults
+to imgsrv's local filesystem adapter under the data volume. A reverse proxy is
+recommended for production TLS and routing, but it is not required for the core
+CAS serving contract.
 
 ```text
 publisher/client
@@ -34,7 +36,13 @@ reverse proxy
 ```
 
 This shape keeps small deployments simple while leaving room for production
-infrastructure to take over TLS, routing, and static file offload.
+infrastructure to take over TLS, routing, and blob serving.
+
+The default local adapter is intentionally separate from Go CDK `fileblob`.
+`fileblob` remains available for explicit Go CDK blob URLs, but the default
+runtime path needs same-filesystem promotion, fsync of file and directory state,
+and `*os.File` readers so `net/http` can preserve sendfile-style serving for
+large image blobs.
 
 ## Go Service Responsibilities
 
@@ -77,7 +85,7 @@ The reverse proxy does not make publication decisions and does not mutate
 catalog state.
 
 A reverse proxy may either proxy CAS requests to `imgsvr` or serve immutable CAS
-files directly when deployed with access to the CAS volume. Direct proxy/static
+files directly when deployed with access to the CAS backend. Direct proxy/static
 serving must preserve the same path, caching, and visibility semantics as
 `imgsvr`'s CAS handler.
 
