@@ -8,18 +8,18 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 
 	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite" // register the database/sql sqlite driver
+
+	"github.com/meigma/imgsrv/internal/datadir"
 )
 
 const (
 	// DefaultDataDir is the local development data directory used when none is configured.
-	DefaultDataDir = ".imgsrv"
+	DefaultDataDir = datadir.DefaultDir
 
 	databaseDriverName = "sqlite"
-	databaseFileName   = "imgsrv.db"
 	migrationsPath     = "migrations"
 )
 
@@ -99,17 +99,13 @@ func (store *Store) SchemaVersion(ctx context.Context) (int64, error) {
 }
 
 func databasePath(config Config) (string, error) {
-	dataDir := config.DataDir
-	if dataDir == "" {
-		dataDir = DefaultDataDir
-	}
-
-	stateDir := filepath.Join(dataDir, "state")
+	layout := datadir.New(config.DataDir)
+	stateDir := layout.StateDir()
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return "", fmt.Errorf("prepare database directory %q: %w", stateDir, err)
 	}
 
-	return filepath.Join(stateDir, databaseFileName), nil
+	return layout.DatabasePath(), nil
 }
 
 func configureDatabase(ctx context.Context, db *sql.DB) error {

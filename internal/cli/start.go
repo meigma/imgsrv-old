@@ -10,6 +10,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
+	"github.com/meigma/imgsrv/internal/cas"
+	"github.com/meigma/imgsrv/internal/datadir"
 	"github.com/meigma/imgsrv/internal/httpapi"
 	sqlitestore "github.com/meigma/imgsrv/internal/store/sqlite"
 	"github.com/meigma/imgsrv/internal/telemetry"
@@ -20,6 +22,7 @@ const (
 	defaultMetricsListen     = "127.0.0.1:9464"
 	defaultMetricsPath       = "/metrics"
 	defaultReadHeaderTimeout = 5 * time.Second
+	defaultServeCAS          = true
 	defaultShutdownTimeout   = 10 * time.Second
 )
 
@@ -34,11 +37,17 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 				return err
 			}
 
+			layout := datadir.New(config.GetString("data-dir"))
 			store, err := sqlitestore.Open(cmd.Context(), sqlitestore.Config{
-				DataDir: config.GetString("data-dir"),
+				DataDir: layout.Root(),
 			})
 			if err != nil {
 				return fmt.Errorf("open database: %w", err)
+			}
+
+			casStore, err := cas.Open(cas.Config{Dir: layout.CASDir()})
+			if err != nil {
+				return closeStoresAfter(fmt.Errorf("open cas: %w", err), store, nil)
 			}
 
 			telemetryProviders, err := telemetry.New(cmd.Context(), telemetry.Config{
@@ -47,7 +56,7 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 				MetricsPath:    config.GetString("metrics-path"),
 			})
 			if err != nil {
-				return closeStoreAfter(err, store)
+				return closeStoresAfter(err, store, casStore)
 			}
 
 			server := &http.Server{
@@ -55,6 +64,8 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 				Handler: httpapi.NewHandler(httpapi.HandlerOptions{
 					Logger:    logger,
 					Telemetry: telemetryProviders,
+					ServeCAS:  config.GetBool("serve-cas"),
+					CASStore:  casStore,
 				}),
 				ReadHeaderTimeout: defaultReadHeaderTimeout,
 			}
@@ -76,11 +87,12 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 				})
 			}
 
-			return closeStoreAfter(runHTTPServers(cmd.Context(), telemetryProviders, servers), store)
+			return closeStoresAfter(runHTTPServers(cmd.Context(), telemetryProviders, servers), store, casStore)
 		},
 	}
 	command.Flags().String("listen", defaultListenAddress, "address for the HTTP server to listen on")
 	command.Flags().String("data-dir", sqlitestore.DefaultDataDir, "directory for service state, staging, and CAS data")
+	command.Flags().Bool("serve-cas", defaultServeCAS, "serve immutable CAS blobs from the HTTP server")
 	command.Flags().String("metrics-listen", defaultMetricsListen, "address for the metrics HTTP server to listen on")
 	command.Flags().String("metrics-path", defaultMetricsPath, "path for Prometheus metrics")
 
@@ -143,9 +155,16 @@ func shutdownHTTPServers(telemetryProviders *telemetry.Telemetry, servers []serv
 	return nil
 }
 
-func closeStoreAfter(runErr error, store *sqlitestore.Store) error {
-	if closeErr := store.Close(); closeErr != nil {
-		return errors.Join(runErr, fmt.Errorf("close database: %w", closeErr))
+func closeStoresAfter(runErr error, store *sqlitestore.Store, casStore *cas.Store) error {
+	if casStore != nil {
+		if closeErr := casStore.Close(); closeErr != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("close cas: %w", closeErr))
+		}
+	}
+	if store != nil {
+		if closeErr := store.Close(); closeErr != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("close database: %w", closeErr))
+		}
 	}
 
 	return runErr

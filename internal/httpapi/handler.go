@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/telemetry"
 )
 
 const (
 	notImplementedProblemType = "https://imgsrv.meigma.dev/problems/not-implemented"
+	immutableCacheControl     = "public, max-age=31536000, immutable"
+	octetStreamMediaType      = "application/octet-stream"
 	problemMediaType          = "application/problem+json"
 )
 
@@ -22,6 +25,12 @@ type HandlerOptions struct {
 
 	// Telemetry instruments HTTP requests. Nil disables OpenTelemetry wrapping.
 	Telemetry *telemetry.Telemetry
+
+	// ServeCAS enables direct CAS blob serving when CASStore is configured.
+	ServeCAS bool
+
+	// CASStore opens immutable blobs for direct HTTP serving.
+	CASStore *cas.Store
 }
 
 // Problem describes an RFC 9457 problem detail response.
@@ -50,10 +59,49 @@ func NewHandler(options HandlerOptions) http.Handler {
 	mux.HandleFunc("GET /api/jobs/{job_id}", notImplemented)
 	mux.HandleFunc("GET /streams/v1/index.json", notImplemented)
 	mux.HandleFunc("GET /streams/v1/images.json", notImplemented)
+	if options.ServeCAS && options.CASStore != nil {
+		mux.HandleFunc("GET /cas/sha256/{prefix}/{digest}", serveCASBlob(options.CASStore))
+	}
 
 	handler := logRequests(options.Logger, mux)
 
 	return options.Telemetry.WrapHTTPHandler(handler)
+}
+
+func serveCASBlob(store *cas.Store) http.HandlerFunc {
+	return func(writer http.ResponseWriter, request *http.Request) {
+		digest, err := cas.ParseSHA256Digest(request.PathValue("digest"))
+		if err != nil || request.PathValue("prefix") != digest.Shard() {
+			http.NotFound(writer, request)
+
+			return
+		}
+
+		file, err := store.OpenBlob(digest)
+		if err != nil {
+			if cas.IsNotFound(err) || cas.IsNonRegular(err) || cas.IsInvalidDigest(err) {
+				http.NotFound(writer, request)
+
+				return
+			}
+
+			http.Error(writer, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+
+			return
+		}
+		defer closeBlob(file)
+
+		info, err := file.Stat()
+		if err != nil {
+			http.Error(writer, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+
+			return
+		}
+
+		writer.Header().Set("Cache-Control", immutableCacheControl)
+		writer.Header().Set("Content-Type", octetStreamMediaType)
+		http.ServeContent(writer, request, digest.String(), info.ModTime(), file)
+	}
 }
 
 func notImplemented(writer http.ResponseWriter, request *http.Request) {
@@ -73,6 +121,10 @@ func writeProblem(writer http.ResponseWriter, _ *http.Request, problem Problem) 
 	if err := json.NewEncoder(writer).Encode(problem); err != nil {
 		return
 	}
+}
+
+func closeBlob(file interface{ Close() error }) {
+	_ = file.Close()
 }
 
 func logRequests(logger *slog.Logger, next http.Handler) http.Handler {

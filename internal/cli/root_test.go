@@ -93,6 +93,20 @@ func TestStartCommandRejectsInvalidDataDirBeforeStartingServer(t *testing.T) {
 	assert.NotContains(t, err.Error(), "start api server")
 }
 
+func TestStartCommandRejectsInvalidCASDirBeforeStartingServer(t *testing.T) {
+	dataDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "cas"), []byte("not a directory"), 0o600))
+
+	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand.SetArgs([]string{"start", "--data-dir", dataDir, "--listen", "127.0.0.1:-1"})
+
+	err := rootCommand.ExecuteContext(context.Background())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "open cas")
+	assert.NotContains(t, err.Error(), "start api server")
+}
+
 func TestStartCommandReadsDataDirFromEnvironment(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "not-a-directory")
 	require.NoError(t, os.WriteFile(dataDir, []byte("not a directory"), 0o600))

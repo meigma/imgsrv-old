@@ -52,10 +52,10 @@ The Go service owns:
 The service is the only component that mutates catalog state. It is also the
 only component that decides when an image is published.
 
-Direct CAS serving must stay narrow: digest-addressed paths only, no directory
-listing, no caller-selected paths, and response behavior compatible with Incus
-image downloads. When practical, direct serving should include content length,
-range support, and long immutable cache headers.
+Direct CAS serving must stay narrow: sharded digest-addressed paths only, no
+directory listing, no caller-selected paths, and response behavior compatible
+with Incus image downloads. When practical, direct serving should include
+content length, range support, and long immutable cache headers.
 
 Direct CAS serving should be configurable. Deployments that serve immutable CAS
 files directly from a reverse proxy can disable `imgsvr`'s static CAS handler so

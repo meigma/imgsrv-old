@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/meigma/imgsrv/internal/datadir"
 )
 
 const bootstrapApplicationID = int64(1229801299)
@@ -22,7 +24,7 @@ func TestOpenCreatesDatabaseAndAppliesMigrations(t *testing.T) {
 		require.NoError(t, store.Close())
 	})
 
-	assert.FileExists(t, filepath.Join(dataDir, "state", databaseFileName))
+	assert.FileExists(t, datadir.New(dataDir).DatabasePath())
 
 	version, err := store.SchemaVersion(ctx)
 	require.NoError(t, err)
