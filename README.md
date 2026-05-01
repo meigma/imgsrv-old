@@ -7,9 +7,9 @@ content-addressed store, and expose metadata that Incus can consume as a remote
 image source.
 
 Status: early implementation. The service entrypoint, scaffolded HTTP API,
-SQLite schema, filesystem CAS, and direct CAS blob serving exist; publishing
-and worker logic has not landed yet. The current product direction is captured
-in [DESIGN.md](DESIGN.md).
+SQLite schema, pluggable CAS storage, and direct CAS blob serving exist;
+publishing and worker logic has not landed yet. The current product direction
+is captured in [DESIGN.md](DESIGN.md).
 
 ## Repository Layout
 
@@ -46,9 +46,15 @@ go run ./cmd/imgsrv start
 
 The server stores local development state under `.imgsrv/` by default. Startup
 creates `.imgsrv/state/imgsrv.db` after applying embedded database migrations
-and prepares `.imgsrv/cas/` for immutable blobs. Use `--data-dir` or
-`IMGSRV_DATA_DIR` to place service state, future staging files, and CAS data
-elsewhere.
+and prepares `.imgsrv/cas/` for immutable blobs. By default, CAS uses imgsrv's
+local filesystem adapter under that directory so local promotion remains durable
+and direct serving can return files through the kernel fast path. Use
+`--data-dir` or `IMGSRV_DATA_DIR` to place service state, future staging files,
+and default CAS data elsewhere. Use `--cas-blob-url` or `IMGSRV_CAS_BLOB_URL`
+to opt into a Go CDK blob bucket. S3-compatible storage is not documented as
+supported until a driver and integration tests are added. Explicit `file://`
+blob URLs use Go CDK `fileblob` behavior and are not the hardened default local
+adapter.
 
 Direct CAS serving is enabled by default for sharded immutable blob paths:
 
@@ -57,7 +63,7 @@ Direct CAS serving is enabled by default for sharded immutable blob paths:
 ```
 
 Use `--serve-cas=false` or `IMGSRV_SERVE_CAS=false` when a reverse proxy serves
-the CAS volume directly.
+the CAS backend directly.
 
 Server logging defaults to plaintext `slog` records at `info` verbosity. Use
 `--log-format json` or `IMGSRV_LOG_FORMAT=json` for JSON logs, and use

@@ -28,7 +28,7 @@ type HandlerOptions struct {
 	ServeCAS bool
 
 	// CASStore opens immutable blobs for direct HTTP serving.
-	CASStore *cas.Store
+	CASStore cas.Store
 }
 
 // Problem describes an RFC 9457 problem detail response.

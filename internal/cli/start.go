@@ -45,7 +45,7 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 				return fmt.Errorf("open database: %w", err)
 			}
 
-			casStore, err := cas.Open(cas.Config{Dir: layout.CASDir()})
+			casStore, err := cas.Open(cmd.Context(), configuredCAS(config, layout))
 			if err != nil {
 				return closeStoresAfter(fmt.Errorf("open cas: %w", err), store, nil)
 			}
@@ -92,11 +92,20 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 	}
 	command.Flags().String("listen", defaultListenAddress, "address for the HTTP server to listen on")
 	command.Flags().String("data-dir", sqlitestore.DefaultDataDir, "directory for service state, staging, and CAS data")
+	command.Flags().String("cas-blob-url", "", "Go CDK blob URL for immutable CAS storage")
 	command.Flags().Bool("serve-cas", defaultServeCAS, "serve immutable CAS blobs from the HTTP server")
 	command.Flags().String("metrics-listen", defaultMetricsListen, "address for the metrics HTTP server to listen on")
 	command.Flags().String("metrics-path", defaultMetricsPath, "path for Prometheus metrics")
 
 	return command
+}
+
+func configuredCAS(config *viper.Viper, layout datadir.Layout) cas.Config {
+	if blobURL := config.GetString("cas-blob-url"); blobURL != "" {
+		return cas.Config{BlobURL: blobURL}
+	}
+
+	return cas.Config{Dir: layout.CASDir()}
 }
 
 type serverSpec struct {
@@ -155,7 +164,7 @@ func shutdownHTTPServers(telemetryProviders *telemetry.Telemetry, servers []serv
 	return nil
 }
 
-func closeStoresAfter(runErr error, store *sqlitestore.Store, casStore *cas.Store) error {
+func closeStoresAfter(runErr error, store *sqlitestore.Store, casStore cas.Store) error {
 	if casStore != nil {
 		if closeErr := casStore.Close(); closeErr != nil {
 			runErr = errors.Join(runErr, fmt.Errorf("close cas: %w", closeErr))

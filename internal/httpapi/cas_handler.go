@@ -12,7 +12,7 @@ const (
 	octetStreamMediaType  = "application/octet-stream"
 )
 
-func serveCASBlob(store *cas.Store) http.HandlerFunc {
+func serveCASBlob(store cas.Store) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		digest, err := cas.ParseSHA256Digest(request.PathValue("digest"))
 		if err != nil || request.PathValue("prefix") != digest.Shard() {
@@ -21,7 +21,7 @@ func serveCASBlob(store *cas.Store) http.HandlerFunc {
 			return
 		}
 
-		file, err := store.OpenBlob(digest)
+		reader, _, err := store.OpenBlob(request.Context(), digest)
 		if err != nil {
 			if cas.IsNotFound(err) || cas.IsNonRegular(err) || cas.IsInvalidDigest(err) {
 				http.NotFound(writer, request)
@@ -33,12 +33,12 @@ func serveCASBlob(store *cas.Store) http.HandlerFunc {
 
 			return
 		}
-		defer closeBlob(file)
+		defer closeBlob(reader)
 
 		writer.Header().Set("Cache-Control", immutableCacheControl)
 		writer.Header().Set("Content-Type", octetStreamMediaType)
 		writer.Header().Set("ETag", `"`+digest.String()+`"`)
-		http.ServeContent(writer, request, digest.String(), time.Time{}, file)
+		http.ServeContent(writer, request, digest.String(), time.Time{}, reader)
 	}
 }
 

@@ -17,7 +17,7 @@ publishing split Incus VM images and serving them through simplestreams.
 
 ## System Shape
 
-The v1 architecture is one Go service and one data volume:
+The default v1 architecture is one Go service and one data volume:
 
 ```text
 publisher/client
@@ -46,10 +46,15 @@ imgsvr or reverse proxy
 `imgsvr` owns the publication decision. It validates uploads, stages files,
 computes digests and Incus fingerprints, promotes blobs into CAS, commits catalog
 state, generates simplestreams metadata, and can serve CAS blobs directly.
+The application CAS storage contract is `internal/cas.Store`; the default
+deployment uses imgsrv's custom local filesystem adapter under the data volume.
+Explicit `--cas-blob-url` deployments can opt into Go CDK blob backends, but
+object-store support needs backend-specific integration tests before it is a
+documented production commitment.
 
 A reverse proxy is recommended for production TLS and routing. It may proxy CAS
 requests to `imgsvr` or serve immutable CAS files directly when it has access to
-the CAS volume. Direct CAS serving in `imgsvr` remains configurable so a
+the CAS backend. Direct CAS serving in `imgsvr` remains configurable so a
 deployment can choose one blob-serving path.
 
 ## V1 Commitments
