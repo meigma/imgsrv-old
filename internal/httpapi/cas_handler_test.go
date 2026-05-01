@@ -57,6 +57,45 @@ func TestStaticCASRouteServesBlob(t *testing.T) {
 	assert.Equal(t, immutableCacheControl, response.Header().Get("Cache-Control"))
 	assert.Equal(t, octetStreamMediaType, response.Header().Get("Content-Type"))
 	assert.Equal(t, "11", response.Header().Get("Content-Length"))
+	assert.Equal(t, `"`+digest.String()+`"`, response.Header().Get("ETag"))
+	assert.Empty(t, response.Header().Get("Last-Modified"))
+}
+
+func TestStaticCASRouteHandlesIfNoneMatch(t *testing.T) {
+	store := openTestCASStore(t)
+	digest := putTestCASBlob(t, store)
+	handler := NewHandler(HandlerOptions{
+		ServeCAS: true,
+		CASStore: store,
+	})
+	request := httptest.NewRequest(http.MethodGet, casTarget(digest), nil)
+	request.Header.Set("If-None-Match", `"`+digest.String()+`"`)
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, request)
+
+	require.Equal(t, http.StatusNotModified, response.Code)
+	assert.Empty(t, response.Body.String())
+	assert.Equal(t, `"`+digest.String()+`"`, response.Header().Get("ETag"))
+}
+
+func TestStaticCASRouteIgnoresStaleIfNoneMatch(t *testing.T) {
+	store := openTestCASStore(t)
+	digest := putTestCASBlob(t, store)
+	stale := digestForContent(t, "different content")
+	handler := NewHandler(HandlerOptions{
+		ServeCAS: true,
+		CASStore: store,
+	})
+	request := httptest.NewRequest(http.MethodGet, casTarget(digest), nil)
+	request.Header.Set("If-None-Match", `"`+stale.String()+`"`)
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, request)
+
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.Equal(t, "hello world", response.Body.String())
+	assert.Equal(t, `"`+digest.String()+`"`, response.Header().Get("ETag"))
 }
 
 func TestStaticCASRouteSupportsHead(t *testing.T) {
