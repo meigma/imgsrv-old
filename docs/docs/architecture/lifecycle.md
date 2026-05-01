@@ -1,0 +1,117 @@
+---
+title: Lifecycle Architecture
+description: The architecture for publication lifecycle, restart recovery, administrative boundaries, and planned evolution.
+---
+
+# Lifecycle Architecture
+
+This document covers architecture-level lifecycle behavior for `imgsvr`: how an
+image moves from upload to publication, how incomplete work is represented, and
+where the v1 design intentionally stops.
+
+It does not define day-2 operations, disaster recovery, or runbooks.
+
+## Publication Lifecycle
+
+An image moves through a durable job lifecycle before it becomes visible to
+Incus:
+
+```text
+received -> validating -> packaging -> publishing -> published
+                                      \-> failed
+```
+
+The exact internal step names can change if implementation proves a better
+shape, but the architecture requires durable state for:
+
+- upload accepted and staged
+- validation or processing in progress
+- publication complete
+- publication failed with useful failure detail
+
+Only the `published` state feeds the read projection.
+
+## Startup Recovery
+
+The v1 worker runs in the same Go binary as the API server. Because publication
+is I/O-heavy and may be interrupted, job state must be durable enough for startup
+recovery.
+
+On startup, the service should inspect incomplete jobs and either resume them or
+mark stale work as failed. The goal is architectural consistency: restart must
+not expose half-published images or permanently hide the fact that a received
+upload did not finish.
+
+Recovery uses the same source-of-truth boundaries as normal publication:
+
+- staged files live under the job staging directory
+- CAS files are immutable
+- catalog visibility comes from committed SQLite records
+- simplestreams output includes only published records
+
+## Failure Model
+
+Publication failure is represented in job state, not by partially mutating the
+published catalog.
+
+If validation, checksumming, fingerprint calculation, CAS promotion, or catalog
+publication fails, the job moves to `failed` and the previous published catalog
+remains valid. A failed job should include enough detail for a publisher or
+administrator to decide whether to retry, replace the input, or clean up staged
+state.
+
+The design does not require a full operational playbook at this stage.
+
+## Administrative Boundary
+
+Administrative actions are authenticated. V1 requires only one administrative
+lifecycle action beyond normal publication and lookup: delete.
+
+The architecture-level boundary is:
+
+- normal publishers can create image publication jobs
+- read consumers can fetch generated metadata and blobs according to the serving
+  access model
+- administrative mutation is explicit and authenticated
+- delete follows the catalog tombstone model
+
+Delete hides an image version from the read projection and may remove image
+content from CAS for storage management, but the catalog record remains
+tombstoned. The immutable image identity remains reserved and cannot be deleted
+and then recreated with different content.
+
+Manual repair is not part of the v1 architecture unless implementation evidence
+shows it is required. If repair is added later, it must not bypass catalog and
+CAS invariants.
+
+## Retention
+
+V1 has no automatic retention policy.
+
+Image versions accumulate until an authenticated delete tombstones the catalog
+record and removes image content when safe. The lifecycle architecture does not
+define a separate retention model from the catalog and storage architecture.
+
+## Planned Evolution
+
+The v1 architecture deliberately starts with:
+
+- one Go binary
+- an in-process worker
+- one active publication by default
+- SQLite state
+- staged files and CAS on one data volume
+- direct CAS serving, with optional reverse-proxy offload
+
+Separate worker services, distributed queues, external databases, richer policy,
+and broader image-format support are future evolution points. They should be
+introduced after the small vertical slice proves where the real pressure is.
+
+Moving beyond the single-process model should be driven by implementation
+evidence. Examples include the in-process worker harming publication
+reliability, API responsiveness, deployability, or operational isolation. Until
+that pressure exists, the single Go binary remains the lifecycle architecture.
+
+## Open Questions
+
+No open questions remain for the v1 lifecycle architecture.
