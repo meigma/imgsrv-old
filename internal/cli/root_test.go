@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -38,7 +40,7 @@ func TestVersionCommandDefaultsToDev(t *testing.T) {
 
 func TestStartCommandRejectsInvalidListenAddress(t *testing.T) {
 	rootCommand := NewRootCommand(RootOptions{})
-	rootCommand.SetArgs([]string{"start", "--listen", "127.0.0.1:-1"})
+	rootCommand.SetArgs([]string{"start", "--data-dir", t.TempDir(), "--listen", "127.0.0.1:-1"})
 
 	err := rootCommand.ExecuteContext(context.Background())
 
@@ -69,10 +71,39 @@ func TestStartCommandReadsVerbosityFromEnvironment(t *testing.T) {
 
 func TestStartCommandRejectsInvalidMetricsPathFlag(t *testing.T) {
 	rootCommand := NewRootCommand(RootOptions{})
-	rootCommand.SetArgs([]string{"start", "--metrics-path", "metrics"})
+	rootCommand.SetArgs([]string{"start", "--data-dir", t.TempDir(), "--metrics-path", "metrics"})
 
 	err := rootCommand.ExecuteContext(context.Background())
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "must start with /")
+}
+
+func TestStartCommandRejectsInvalidDataDirBeforeStartingServer(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "not-a-directory")
+	require.NoError(t, os.WriteFile(dataDir, []byte("not a directory"), 0o600))
+
+	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand.SetArgs([]string{"start", "--data-dir", dataDir, "--listen", "127.0.0.1:-1"})
+
+	err := rootCommand.ExecuteContext(context.Background())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "open database")
+	assert.NotContains(t, err.Error(), "start api server")
+}
+
+func TestStartCommandReadsDataDirFromEnvironment(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "not-a-directory")
+	require.NoError(t, os.WriteFile(dataDir, []byte("not a directory"), 0o600))
+	t.Setenv("IMGSRV_DATA_DIR", dataDir)
+
+	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand.SetArgs([]string{"start", "--listen", "127.0.0.1:-1"})
+
+	err := rootCommand.ExecuteContext(context.Background())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "open database")
+	assert.NotContains(t, err.Error(), "start api server")
 }

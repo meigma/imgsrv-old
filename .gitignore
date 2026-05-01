@@ -62,6 +62,7 @@ pnpm-debug.log*
 coverage/
 
 # Repository outputs
+.imgsrv/
 docs/node_modules/
 docs/build/
 docs/.docusaurus/
