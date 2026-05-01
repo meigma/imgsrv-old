@@ -43,6 +43,11 @@ Run the scaffolded API locally:
 go run ./cmd/imgsrv start
 ```
 
+The server stores local development state under `.imgsrv/` by default and
+creates `.imgsrv/state/imgsrv.db` on startup after applying embedded database
+migrations. Use `--data-dir` or `IMGSRV_DATA_DIR` to place service state,
+future staging files, and CAS data elsewhere.
+
 Server logging defaults to plaintext `slog` records at `info` verbosity. Use
 `--log-format json` or `IMGSRV_LOG_FORMAT=json` for JSON logs, and use
 `--verbosity debug|info|warn|error` or `IMGSRV_VERBOSITY` to control the minimum

@@ -23,6 +23,7 @@ fileGroups:
   go-sources:
     - 'cmd/**/*.go'
     - 'internal/**/*.go'
+    - 'internal/**/*.sql'
     - 'go.mod'
     - 'go.sum'
   go-lint-config:
