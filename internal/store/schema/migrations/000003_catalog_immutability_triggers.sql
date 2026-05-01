@@ -32,6 +32,15 @@ END;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
+CREATE TRIGGER publication_jobs_no_terminal_update
+BEFORE UPDATE ON publication_jobs
+WHEN OLD.state IN ('published', 'failed')
+BEGIN
+    SELECT RAISE(ABORT, 'terminal publication_jobs cannot change');
+END;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
 CREATE TRIGGER publication_job_artifacts_no_update
 BEFORE UPDATE ON publication_job_artifacts
 BEGIN
@@ -167,6 +176,7 @@ DROP TRIGGER alias_movements_no_update;
 DROP TRIGGER publication_job_artifacts_no_terminal_insert;
 DROP TRIGGER publication_job_artifacts_no_delete;
 DROP TRIGGER publication_job_artifacts_no_update;
+DROP TRIGGER publication_jobs_no_terminal_update;
 DROP TRIGGER image_artifacts_no_delete;
 DROP TRIGGER image_artifacts_no_update;
 DROP TRIGGER cas_blobs_no_delete;

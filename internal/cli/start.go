@@ -13,6 +13,7 @@ import (
 	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/datadir"
 	"github.com/meigma/imgsrv/internal/httpapi"
+	rqlitestore "github.com/meigma/imgsrv/internal/store/rqlite"
 	sqlitestore "github.com/meigma/imgsrv/internal/store/sqlite"
 	"github.com/meigma/imgsrv/internal/telemetry"
 )
@@ -22,6 +23,7 @@ const (
 	defaultMetricsListen     = "127.0.0.1:9464"
 	defaultMetricsPath       = "/metrics"
 	defaultReadHeaderTimeout = 5 * time.Second
+	defaultCatalogStore      = "sqlite"
 	defaultServeCAS          = true
 	defaultShutdownTimeout   = 10 * time.Second
 )
@@ -38,11 +40,9 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 			}
 
 			layout := datadir.New(config.GetString("data-dir"))
-			store, err := sqlitestore.Open(cmd.Context(), sqlitestore.Config{
-				DataDir: layout.Root(),
-			})
+			store, err := openCatalogStore(cmd.Context(), config, layout.Root())
 			if err != nil {
-				return fmt.Errorf("open database: %w", err)
+				return fmt.Errorf("open catalog store: %w", err)
 			}
 
 			casStore, err := cas.Open(cmd.Context(), configuredCAS(config, layout))
@@ -91,8 +91,12 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 		},
 	}
 	command.Flags().String("listen", defaultListenAddress, "address for the HTTP server to listen on")
+	command.Flags().String("catalog-store", defaultCatalogStore, "catalog store backend: sqlite or rqlite")
 	command.Flags().String("data-dir", sqlitestore.DefaultDataDir, "directory for service state, staging, and CAS data")
 	command.Flags().String("cas-blob-url", "", "Go CDK blob URL for immutable CAS storage")
+	command.Flags().String("rqlite-url", "", "base URL for the rqlite catalog store")
+	command.Flags().String("rqlite-username", "", "basic auth username for the rqlite catalog store")
+	command.Flags().String("rqlite-password", "", "basic auth password for the rqlite catalog store")
 	command.Flags().Bool("serve-cas", defaultServeCAS, "serve immutable CAS blobs from the HTTP server")
 	command.Flags().String("metrics-listen", defaultMetricsListen, "address for the metrics HTTP server to listen on")
 	command.Flags().String("metrics-path", defaultMetricsPath, "path for Prometheus metrics")
@@ -106,6 +110,27 @@ func configuredCAS(config *viper.Viper, layout datadir.Layout) cas.Config {
 	}
 
 	return cas.Config{Dir: layout.CASDir()}
+}
+
+type catalogStore interface {
+	Close() error
+}
+
+func openCatalogStore(ctx context.Context, config *viper.Viper, dataDir string) (catalogStore, error) {
+	switch backend := config.GetString("catalog-store"); backend {
+	case "sqlite":
+		return sqlitestore.Open(ctx, sqlitestore.Config{
+			DataDir: dataDir,
+		})
+	case "rqlite":
+		return rqlitestore.Open(ctx, rqlitestore.Config{
+			URL:      config.GetString("rqlite-url"),
+			Username: config.GetString("rqlite-username"),
+			Password: config.GetString("rqlite-password"),
+		})
+	default:
+		return nil, fmt.Errorf("unsupported catalog store %q", backend)
+	}
 }
 
 type serverSpec struct {
@@ -164,7 +189,7 @@ func shutdownHTTPServers(telemetryProviders *telemetry.Telemetry, servers []serv
 	return nil
 }
 
-func closeStoresAfter(runErr error, store *sqlitestore.Store, casStore cas.Store) error {
+func closeStoresAfter(runErr error, store catalogStore, casStore cas.Store) error {
 	if casStore != nil {
 		if closeErr := casStore.Close(); closeErr != nil {
 			runErr = errors.Join(runErr, fmt.Errorf("close cas: %w", closeErr))

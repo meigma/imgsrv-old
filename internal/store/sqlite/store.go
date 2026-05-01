@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"testing/fstest"
 
 	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite" // register the database/sql sqlite driver
 
 	"github.com/meigma/imgsrv/internal/datadir"
+	"github.com/meigma/imgsrv/internal/store/schema"
 )
 
 const (
@@ -21,6 +23,7 @@ const (
 
 	databaseDriverName = "sqlite"
 	migrationsPath     = "migrations"
+	migrationFileMode  = 0o444
 )
 
 //go:embed migrations/*.sql
@@ -128,9 +131,9 @@ func configureDatabase(ctx context.Context, db *sql.DB) error {
 }
 
 func newMigrationProvider(db *sql.DB) (*goose.Provider, error) {
-	migrations, err := fs.Sub(embeddedMigrations, migrationsPath)
+	migrations, err := sqliteMigrationFS()
 	if err != nil {
-		return nil, fmt.Errorf("load embedded migrations: %w", err)
+		return nil, err
 	}
 
 	provider, err := goose.NewProvider(
@@ -145,6 +148,54 @@ func newMigrationProvider(db *sql.DB) (*goose.Provider, error) {
 	}
 
 	return provider, nil
+}
+
+func sqliteMigrationFS() (fs.FS, error) {
+	localMigrations, err := fs.Sub(embeddedMigrations, migrationsPath)
+	if err != nil {
+		return nil, fmt.Errorf("load sqlite migrations: %w", err)
+	}
+
+	migrations := make(fstest.MapFS)
+	if addErr := addFSMigrations(migrations, localMigrations); addErr != nil {
+		return nil, addErr
+	}
+
+	portableMigrations, err := schema.Migrations()
+	if err != nil {
+		return nil, err
+	}
+	for _, migration := range portableMigrations {
+		migrations[migration.Filename] = &fstest.MapFile{
+			Data: []byte(migration.SQL),
+			Mode: migrationFileMode,
+		}
+	}
+
+	return migrations, nil
+}
+
+func addFSMigrations(migrations fstest.MapFS, source fs.FS) error {
+	entries, err := fs.ReadDir(source, ".")
+	if err != nil {
+		return fmt.Errorf("read sqlite migrations: %w", err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+
+		content, err := fs.ReadFile(source, entry.Name())
+		if err != nil {
+			return fmt.Errorf("read sqlite migration %q: %w", entry.Name(), err)
+		}
+		migrations[entry.Name()] = &fstest.MapFile{
+			Data: content,
+			Mode: migrationFileMode,
+		}
+	}
+
+	return nil
 }
 
 func closeAfterError(db *sql.DB, err error) error {

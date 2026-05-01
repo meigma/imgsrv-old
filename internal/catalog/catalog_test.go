@@ -18,6 +18,24 @@ func TestJobStateValidate(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalid)
 }
 
+func TestSetPublicationJobStateInputValidateRejectsTerminalStates(t *testing.T) {
+	tests := []JobState{JobPublished, JobFailed}
+
+	for _, state := range tests {
+		t.Run(string(state), func(t *testing.T) {
+			err := SetPublicationJobStateInput{
+				ID:              "job_01",
+				State:           state,
+				ProgressPercent: 100,
+				UpdatedAt:       time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC),
+			}.Validate()
+
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrInvalid)
+		})
+	}
+}
+
 func TestArtifactTypeValidate(t *testing.T) {
 	require.NoError(t, ArtifactRootDisk.Validate())
 

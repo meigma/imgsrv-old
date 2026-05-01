@@ -89,7 +89,7 @@ func TestStartCommandRejectsInvalidDataDirBeforeStartingServer(t *testing.T) {
 	err := rootCommand.ExecuteContext(context.Background())
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "open database")
+	assert.Contains(t, err.Error(), "open catalog store")
 	assert.NotContains(t, err.Error(), "start api server")
 }
 
@@ -132,6 +132,28 @@ func TestStartCommandReadsDataDirFromEnvironment(t *testing.T) {
 	err := rootCommand.ExecuteContext(context.Background())
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "open database")
+	assert.Contains(t, err.Error(), "open catalog store")
+	assert.NotContains(t, err.Error(), "start api server")
+}
+
+func TestStartCommandRejectsUnknownCatalogStore(t *testing.T) {
+	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand.SetArgs([]string{"start", "--catalog-store", "postgres", "--listen", "127.0.0.1:-1"})
+
+	err := rootCommand.ExecuteContext(context.Background())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `unsupported catalog store "postgres"`)
+	assert.NotContains(t, err.Error(), "start api server")
+}
+
+func TestStartCommandRequiresRqliteURL(t *testing.T) {
+	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand.SetArgs([]string{"start", "--catalog-store", "rqlite", "--listen", "127.0.0.1:-1"})
+
+	err := rootCommand.ExecuteContext(context.Background())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "rqlite url is required")
 	assert.NotContains(t, err.Error(), "start api server")
 }
