@@ -156,6 +156,34 @@ func TestPromoteRejectsNonRegularSource(t *testing.T) {
 	assert.True(t, IsNonRegular(err))
 }
 
+func TestPromoteRejectsStagedSymlink(t *testing.T) {
+	store, _ := openTestStore(t)
+	stageDir := t.TempDir()
+	target := filepath.Join(stageDir, "real-blob")
+	require.NoError(t, os.WriteFile(target, []byte("hello"), filePerm))
+	sourcePath := filepath.Join(stageDir, "staged-link")
+	require.NoError(t, os.Symlink(target, sourcePath))
+	digest := mustDigest(t, "hello")
+
+	info, err := store.Promote(sourcePath, digest)
+
+	require.Error(t, err)
+	assert.Empty(t, info)
+	assert.True(t, IsNonRegular(err))
+	assert.FileExists(t, target)
+}
+
+func TestPromoteCreatesShardDirectoryWithRestrictedMode(t *testing.T) {
+	store, casDir := openTestStore(t)
+	sourcePath, digest := stagedBlob(t, "hello")
+
+	_, err := store.Promote(sourcePath, digest)
+
+	require.NoError(t, err)
+	shardPath := filepath.Join(casDir, AlgorithmSHA256, digest.Shard())
+	assertFileMode(t, shardPath, directoryPerm)
+}
+
 func TestOpenBlobReturnsNotFoundForMissingBlob(t *testing.T) {
 	store, _ := openTestStore(t)
 	digest := mustDigest(t, "missing")
