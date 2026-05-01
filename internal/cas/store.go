@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 const (
@@ -18,6 +19,7 @@ const (
 	digestHexLength = sha256.Size * 2
 	directoryPerm   = 0o700
 	filePerm        = 0o600
+	hashBufferSize  = 1 << 20
 )
 
 // Config configures a filesystem-backed CAS store.
@@ -43,8 +45,9 @@ type BlobInfo struct {
 
 // Store owns filesystem access to immutable CAS blobs.
 type Store struct {
-	dir  string
-	root *os.Root
+	dir        string
+	root       *os.Root
+	hashBuffer sync.Pool
 }
 
 // Open opens or creates a filesystem-backed CAS store.
@@ -64,6 +67,13 @@ func Open(config Config) (*Store, error) {
 	return &Store{
 		dir:  config.Dir,
 		root: root,
+		hashBuffer: sync.Pool{
+			New: func() any {
+				buf := make([]byte, hashBufferSize)
+
+				return &buf
+			},
+		},
 	}, nil
 }
 
@@ -116,6 +126,12 @@ func (store *Store) Close() error {
 }
 
 // Promote moves a verified staged file into CAS without overwriting an existing blob.
+//
+// The staged file is opened once and hashed, fchmod'd, and fsynced through the
+// resulting descriptor; only the final [os.Link] re-resolves sourcePath. A
+// residual TOCTOU window therefore exists between hash and link if anything
+// other than the service can write to the staging directory. Callers must keep
+// staging service-private (mode 0700, owned by the service uid).
 func (store *Store) Promote(sourcePath string, digest Digest) (BlobInfo, error) {
 	if err := store.ensureOpen(); err != nil {
 		return BlobInfo{}, err
@@ -124,15 +140,36 @@ func (store *Store) Promote(sourcePath string, digest Digest) (BlobInfo, error) 
 		return BlobInfo{}, err
 	}
 
-	info, err := statRegular(sourcePath)
+	if err := rejectStagedSymlink(sourcePath); err != nil {
+		return BlobInfo{}, err
+	}
+
+	file, err := os.Open(sourcePath)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return BlobInfo{}, notFoundPathError{path: sourcePath}
+		}
+
+		return BlobInfo{}, fmt.Errorf("open staged blob %q: %w", sourcePath, err)
+	}
+	defer closeFile(file)
+
+	info, err := file.Stat()
+	if err != nil {
+		return BlobInfo{}, fmt.Errorf("stat staged blob %q: %w", sourcePath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return BlobInfo{}, nonRegularError{path: sourcePath}
+	}
+
+	if _, err := store.verifyReader(file, digest); err != nil {
 		return BlobInfo{}, err
 	}
-	if _, err := verifyFile(sourcePath, digest); err != nil {
-		return BlobInfo{}, err
-	}
-	if err := os.Chmod(sourcePath, filePerm); err != nil {
+	if err := file.Chmod(filePerm); err != nil {
 		return BlobInfo{}, fmt.Errorf("set staged blob permissions %q: %w", sourcePath, err)
+	}
+	if err := file.Sync(); err != nil {
+		return BlobInfo{}, fmt.Errorf("fsync staged blob %q: %w", sourcePath, err)
 	}
 
 	return store.installFile(sourcePath, digest, info.Size())
@@ -254,13 +291,20 @@ func (store *Store) installFile(sourcePath string, digest Digest, size int64) (B
 		return BlobInfo{}, err
 	}
 
-	targetPath := filepath.Join(store.dir, relativePath)
-	if err := os.MkdirAll(filepath.Dir(targetPath), directoryPerm); err != nil {
-		return BlobInfo{}, fmt.Errorf("prepare cas target directory %q: %w", filepath.Dir(targetPath), err)
+	shardRel := filepath.Join(AlgorithmSHA256, digest.Shard())
+	if err := store.root.MkdirAll(shardRel, directoryPerm); err != nil {
+		return BlobInfo{}, fmt.Errorf("prepare cas shard %q: %w", shardRel, err)
 	}
 
+	targetPath := filepath.Join(store.dir, relativePath)
 	linkErr := os.Link(sourcePath, targetPath)
 	if linkErr == nil {
+		// fsync the shard directory so the new dirent survives a crash; the
+		// staged file's data is already durable from Promote's file.Sync.
+		// macOS treats this as a no-op; Linux requires it for dirent durability.
+		if err := syncDir(filepath.Dir(targetPath)); err != nil {
+			return BlobInfo{}, err
+		}
 		if removeErr := os.Remove(sourcePath); removeErr != nil {
 			return BlobInfo{}, fmt.Errorf("remove promoted source blob %q: %w", sourcePath, removeErr)
 		}
@@ -294,7 +338,7 @@ func (store *Store) verifyExisting(digest Digest) (BlobInfo, error) {
 	}
 	defer closeFile(file)
 
-	size, err := verifyReader(file, digest)
+	size, err := store.verifyReader(file, digest)
 	if err != nil {
 		return BlobInfo{}, corruptBlobError{digest: digest, err: err}
 	}
@@ -311,19 +355,20 @@ func (store *Store) verifyExisting(digest Digest) (BlobInfo, error) {
 	}, nil
 }
 
-func verifyFile(path string, digest Digest) (int64, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return 0, fmt.Errorf("open staged blob %q: %w", path, err)
-	}
-	defer closeFile(file)
-
-	return verifyReader(file, digest)
-}
-
-func verifyReader(reader io.Reader, digest Digest) (int64, error) {
+// verifyReader reads from reader, hashes it with sha256, and returns the size
+// or a digest mismatch error. Hashing uses a pooled 1 MiB scratch buffer so
+// multi-MiB blobs do not pay the [io.Copy] default 32 KiB syscall tax.
+func (store *Store) verifyReader(reader io.Reader, digest Digest) (int64, error) {
 	hash := sha256.New()
-	size, err := io.Copy(hash, reader)
+
+	bufPtr, ok := store.hashBuffer.Get().(*[]byte)
+	if !ok {
+		buf := make([]byte, hashBufferSize)
+		bufPtr = &buf
+	}
+	defer store.hashBuffer.Put(bufPtr)
+
+	size, err := io.CopyBuffer(hash, reader, *bufPtr)
 	if err != nil {
 		return 0, fmt.Errorf("read cas blob: %w", err)
 	}
@@ -336,20 +381,33 @@ func verifyReader(reader io.Reader, digest Digest) (int64, error) {
 	return size, nil
 }
 
-func statRegular(path string) (fs.FileInfo, error) {
+func rejectStagedSymlink(path string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, notFoundPathError{path: path}
+			return notFoundPathError{path: path}
 		}
 
-		return nil, fmt.Errorf("stat staged blob %q: %w", path, err)
+		return fmt.Errorf("stat staged blob %q: %w", path, err)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, nonRegularError{path: path}
+		return nonRegularError{path: path}
 	}
 
-	return info, nil
+	return nil
+}
+
+func syncDir(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open cas shard %q: %w", path, err)
+	}
+	defer closeFile(dir)
+	if err := dir.Sync(); err != nil {
+		return fmt.Errorf("fsync cas shard %q: %w", path, err)
+	}
+
+	return nil
 }
 
 func closeFile(file *os.File) {
