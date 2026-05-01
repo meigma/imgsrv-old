@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/meigma/imgsrv/internal/cas"
 )
@@ -34,16 +35,10 @@ func serveCASBlob(store *cas.Store) http.HandlerFunc {
 		}
 		defer closeBlob(file)
 
-		info, err := file.Stat()
-		if err != nil {
-			http.Error(writer, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-
-			return
-		}
-
 		writer.Header().Set("Cache-Control", immutableCacheControl)
 		writer.Header().Set("Content-Type", octetStreamMediaType)
-		http.ServeContent(writer, request, digest.String(), info.ModTime(), file)
+		writer.Header().Set("ETag", `"`+digest.String()+`"`)
+		http.ServeContent(writer, request, digest.String(), time.Time{}, file)
 	}
 }
 

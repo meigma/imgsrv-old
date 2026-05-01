@@ -5,7 +5,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"time"
+
+	"github.com/felixge/httpsnoop"
 
 	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/telemetry"
@@ -74,27 +75,28 @@ func writeProblem(writer http.ResponseWriter, _ *http.Request, problem Problem) 
 	}
 }
 
+// logRequests wraps next with [httpsnoop.CaptureMetrics] so every optional
+// [http.ResponseWriter] interface ([io.ReaderFrom], [http.Flusher], [http.Hijacker],
+// [http.Pusher]) is preserved downstream. Preserving [io.ReaderFrom] in particular
+// lets [http.ServeContent] reach (*[net.TCPConn]).ReadFrom for sendfile/splice on
+// the CAS serving path.
 func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		startedAt := time.Now()
-		recorder := &responseRecorder{ResponseWriter: writer}
+		metrics := httpsnoop.CaptureMetrics(next, writer, request)
 
-		next.ServeHTTP(recorder, request)
-
-		status := recorder.statusCode()
 		logger.LogAttrs(
 			request.Context(),
-			logLevelForStatus(status),
+			logLevelForStatus(metrics.Code),
 			"http request",
 			slog.String("method", request.Method),
 			slog.String("path", request.URL.RequestURI()),
-			slog.Int("status", status),
-			slog.Int("bytes", recorder.bytes),
-			slog.Duration("duration", time.Since(startedAt)),
+			slog.Int("status", metrics.Code),
+			slog.Int64("bytes", metrics.Written),
+			slog.Duration("duration", metrics.Duration),
 			slog.String("remote_addr", request.RemoteAddr),
 			slog.String("user_agent", request.UserAgent()),
 		)
@@ -110,39 +112,4 @@ func logLevelForStatus(status int) slog.Level {
 	default:
 		return slog.LevelInfo
 	}
-}
-
-type responseRecorder struct {
-	http.ResponseWriter
-
-	status int
-	bytes  int
-}
-
-func (recorder *responseRecorder) WriteHeader(status int) {
-	if recorder.status != 0 {
-		return
-	}
-
-	recorder.status = status
-	recorder.ResponseWriter.WriteHeader(status)
-}
-
-func (recorder *responseRecorder) Write(body []byte) (int, error) {
-	if recorder.status == 0 {
-		recorder.WriteHeader(http.StatusOK)
-	}
-
-	written, err := recorder.ResponseWriter.Write(body)
-	recorder.bytes += written
-
-	return written, err
-}
-
-func (recorder *responseRecorder) statusCode() int {
-	if recorder.status == 0 {
-		return http.StatusOK
-	}
-
-	return recorder.status
 }
