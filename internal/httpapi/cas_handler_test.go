@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -171,7 +172,9 @@ func putTestCASBlob(t *testing.T, store *cas.Store) cas.Digest {
 	const content = "hello world"
 
 	digest := digestForContent(t, content)
-	_, err := store.Put(digest, strings.NewReader(content))
+	sourcePath := filepath.Join(t.TempDir(), "staged-blob")
+	require.NoError(t, os.WriteFile(sourcePath, []byte(content), 0o600))
+	_, err := store.Promote(sourcePath, digest)
 	require.NoError(t, err)
 
 	return digest

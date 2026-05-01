@@ -69,13 +69,14 @@ func TestBlobPathReturnsShardedPath(t *testing.T) {
 	assert.Equal(t, digest.String()[:2], digest.Shard())
 }
 
-func TestPutStoresBlobByDigest(t *testing.T) {
+func TestPromoteStoresBlobByDigest(t *testing.T) {
 	store, casDir := openTestStore(t)
-	digest := mustDigest(t, "hello")
+	sourcePath, digest := stagedBlob(t, "hello")
 
-	info, err := store.Put(digest, strings.NewReader("hello"))
+	info, err := store.Promote(sourcePath, digest)
 
 	require.NoError(t, err)
+	assert.NoFileExists(t, sourcePath)
 	assert.Equal(t, digest, info.Digest)
 	assert.Equal(t, int64(len("hello")), info.Size)
 	assert.Equal(t, filepath.Join(AlgorithmSHA256, digest.Shard(), digest.String()), info.RelativePath)
@@ -83,52 +84,56 @@ func TestPutStoresBlobByDigest(t *testing.T) {
 	assertFileMode(t, filepath.Join(casDir, info.RelativePath), filePerm)
 }
 
-func TestPutIsIdempotentForExistingMatchingBlob(t *testing.T) {
+func TestPromoteIsIdempotentForExistingMatchingBlob(t *testing.T) {
 	store, casDir := openTestStore(t)
-	digest := mustDigest(t, "hello")
+	firstSourcePath, digest := stagedBlob(t, "hello")
 
-	first, err := store.Put(digest, strings.NewReader("hello"))
+	first, err := store.Promote(firstSourcePath, digest)
 	require.NoError(t, err)
-	second, err := store.Put(digest, strings.NewReader("hello"))
+	secondSourcePath, secondDigest := stagedBlob(t, "hello")
+	second, err := store.Promote(secondSourcePath, secondDigest)
 
 	require.NoError(t, err)
+	assert.NoFileExists(t, firstSourcePath)
+	assert.NoFileExists(t, secondSourcePath)
 	assert.Equal(t, first, second)
 	assert.Equal(t, "hello", readBlob(t, filepath.Join(casDir, first.RelativePath)))
 }
 
-func TestPutRejectsDigestMismatch(t *testing.T) {
+func TestPromoteRejectsDigestMismatch(t *testing.T) {
 	store, _ := openTestStore(t)
+	sourcePath, _ := stagedBlob(t, "goodbye")
 	digest := mustDigest(t, "hello")
 
-	info, err := store.Put(digest, strings.NewReader("goodbye"))
+	info, err := store.Promote(sourcePath, digest)
 
 	require.Error(t, err)
 	assert.Empty(t, info)
 	assert.Contains(t, err.Error(), "digest mismatch")
+	assert.FileExists(t, sourcePath)
 }
 
-func TestPutRejectsExistingCorruptBlob(t *testing.T) {
+func TestPromoteRejectsExistingCorruptBlob(t *testing.T) {
 	store, casDir := openTestStore(t)
-	digest := mustDigest(t, "hello")
+	sourcePath, digest := stagedBlob(t, "hello")
 	relativePath, err := BlobPath(digest)
 	require.NoError(t, err)
 	absolutePath := filepath.Join(casDir, relativePath)
 	require.NoError(t, os.MkdirAll(filepath.Dir(absolutePath), directoryPerm))
 	require.NoError(t, os.WriteFile(absolutePath, []byte("corrupt"), filePerm))
 
-	info, err := store.Put(digest, strings.NewReader("hello"))
+	info, err := store.Promote(sourcePath, digest)
 
 	require.Error(t, err)
 	assert.Empty(t, info)
 	assert.Contains(t, err.Error(), "existing cas blob")
+	assert.FileExists(t, sourcePath)
 	assert.Equal(t, "corrupt", readBlob(t, absolutePath))
 }
 
 func TestPromoteMovesStagedFileIntoCAS(t *testing.T) {
 	store, casDir := openTestStore(t)
-	sourcePath := filepath.Join(t.TempDir(), "staged-blob")
-	require.NoError(t, os.WriteFile(sourcePath, []byte("promote me"), filePerm))
-	digest := mustDigest(t, "promote me")
+	sourcePath, digest := stagedBlob(t, "promote me")
 
 	info, err := store.Promote(sourcePath, digest)
 
@@ -196,6 +201,15 @@ func mustDigest(t *testing.T, content string) Digest {
 	require.NoError(t, err)
 
 	return digest
+}
+
+func stagedBlob(t *testing.T, content string) (string, Digest) {
+	t.Helper()
+
+	sourcePath := filepath.Join(t.TempDir(), "staged-blob")
+	require.NoError(t, os.WriteFile(sourcePath, []byte(content), filePerm))
+
+	return sourcePath, mustDigest(t, content)
 }
 
 func digestFor(content string) string {

@@ -115,30 +115,6 @@ func (store *Store) Close() error {
 	return err
 }
 
-// Put stores reader content under digest when the bytes match the expected digest.
-func (store *Store) Put(digest Digest, reader io.Reader) (BlobInfo, error) {
-	if err := store.ensureOpen(); err != nil {
-		return BlobInfo{}, err
-	}
-	if err := validateDigest(digest); err != nil {
-		return BlobInfo{}, err
-	}
-
-	tempPath, size, err := store.writeTemp(digest, reader)
-	if err != nil {
-		return BlobInfo{}, err
-	}
-
-	info, err := store.installFile(tempPath, digest, size)
-	if err != nil {
-		removeTemp(tempPath)
-
-		return BlobInfo{}, err
-	}
-
-	return info, nil
-}
-
 // Promote moves a verified staged file into CAS without overwriting an existing blob.
 func (store *Store) Promote(sourcePath string, digest Digest) (BlobInfo, error) {
 	if err := store.ensureOpen(); err != nil {
@@ -272,39 +248,6 @@ func isLowerHex(char rune) bool {
 	return char >= '0' && char <= '9' || char >= 'a' && char <= 'f'
 }
 
-func (store *Store) writeTemp(digest Digest, reader io.Reader) (string, int64, error) {
-	shardDir := filepath.Join(store.dir, AlgorithmSHA256, digest.Shard())
-	if err := os.MkdirAll(shardDir, directoryPerm); err != nil {
-		return "", 0, fmt.Errorf("prepare cas shard directory %q: %w", shardDir, err)
-	}
-
-	tempFile, err := os.CreateTemp(shardDir, ".tmp-"+digest.String()+"-")
-	if err != nil {
-		return "", 0, fmt.Errorf("create temporary cas blob: %w", err)
-	}
-	tempPath := tempFile.Name()
-
-	size, copyErr := hashToFile(reader, tempFile, digest)
-	closeErr := tempFile.Close()
-	if copyErr != nil {
-		removeTemp(tempPath)
-
-		return "", 0, copyErr
-	}
-	if closeErr != nil {
-		removeTemp(tempPath)
-
-		return "", 0, fmt.Errorf("close temporary cas blob %q: %w", tempPath, closeErr)
-	}
-	if err := os.Chmod(tempPath, filePerm); err != nil {
-		removeTemp(tempPath)
-
-		return "", 0, fmt.Errorf("set temporary cas blob permissions %q: %w", tempPath, err)
-	}
-
-	return tempPath, size, nil
-}
-
 func (store *Store) installFile(sourcePath string, digest Digest, size int64) (BlobInfo, error) {
 	relativePath, err := BlobPath(digest)
 	if err != nil {
@@ -368,21 +311,6 @@ func (store *Store) verifyExisting(digest Digest) (BlobInfo, error) {
 	}, nil
 }
 
-func hashToFile(reader io.Reader, writer io.Writer, digest Digest) (int64, error) {
-	hash := sha256.New()
-	size, err := io.Copy(io.MultiWriter(writer, hash), reader)
-	if err != nil {
-		return 0, fmt.Errorf("write temporary cas blob: %w", err)
-	}
-
-	actual := hex.EncodeToString(hash.Sum(nil))
-	if actual != digest.String() {
-		return 0, digestMismatchError{expected: digest.String(), actual: actual}
-	}
-
-	return size, nil
-}
-
 func verifyFile(path string, digest Digest) (int64, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -422,14 +350,6 @@ func statRegular(path string) (fs.FileInfo, error) {
 	}
 
 	return info, nil
-}
-
-func removeTemp(path string) {
-	if path == "" {
-		return
-	}
-
-	_ = os.Remove(path)
 }
 
 func closeFile(file *os.File) {
