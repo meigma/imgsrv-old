@@ -1,6 +1,5 @@
 # Active toolchains for imgsrv.
-# The docs project uses npm today. Enable additional toolchains here only when
-# the corresponding application code lands in the repository.
+# The docs project uses npm. The service module uses Go.
 
 javascript:
   packageManager: 'npm'
@@ -12,5 +11,9 @@ node:
   version: '22.22.2'
   syncVersionManagerConfig: 'nvm'
 
+go:
+  version: '1.26.2'
+  tidyOnChange: true
+
 # Configure npm directly when you need to pin the CLI or customize installs.
-# Add Go, Rust, or Python toolchains here when imgsrv grows code that uses them.
+# Add Rust or Python toolchains here when imgsrv grows code that uses them.

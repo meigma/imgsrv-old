@@ -1,30 +1,46 @@
-layer: 'scaffolding'
+language: 'go'
+layer: 'application'
+stack: 'backend'
+tags:
+  - 'service'
+  - 'cli'
 
 project:
   title: 'imgsrv'
-  description: 'Incus image publishing service repository, shared automation, and documentation.'
+  description: 'Incus image publishing service.'
   owner: 'Meigma'
   maintainers:
     - 'Meigma'
+
+toolchains:
+  default: 'go'
 
 workspace:
   inheritedTasks:
     include: []
 
-# Add repository-wide maintenance tasks here as imgsrv grows.
-# Examples:
-#
-# tasks:
-#   format:
-#     command: 'prettier --check .'
-#     toolchains: ['javascript', 'node', 'npm']
-#     inputs: []
-#     options:
-#       cache: false
-#
-#   docs-build:
-#     command: 'moon run docs:build'
-#     toolchains: 'system'
-#     inputs: []
-#     options:
-#       cache: false
+fileGroups:
+  go-sources:
+    - 'cmd/**/*.go'
+    - 'internal/**/*.go'
+    - 'go.mod'
+    - 'go.sum'
+
+tasks:
+  build:
+    command: 'go build -o bin/imgsrv ./cmd/imgsrv'
+    toolchains: ['go']
+    inputs:
+      - '@group(go-sources)'
+    outputs:
+      - 'bin/imgsrv'
+    options:
+      runInCI: true
+
+  test:
+    command: 'go test ./...'
+    toolchains: ['go']
+    inputs:
+      - '@group(go-sources)'
+    options:
+      runInCI: true
