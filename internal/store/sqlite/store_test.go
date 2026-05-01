@@ -81,6 +81,7 @@ func TestOpenAppliesCatalogSchema(t *testing.T) {
 		"publication_job_artifacts_no_delete",
 		"publication_job_artifacts_no_terminal_insert",
 		"publication_job_artifacts_no_update",
+		"publication_jobs_no_terminal_update",
 	}
 	for _, trigger := range expectedTriggers {
 		t.Run("trigger "+trigger, func(t *testing.T) {

@@ -64,6 +64,14 @@ tasks:
     options:
       cache: false
 
+  test-integration:
+    command: 'bash -lc "if find . -name ''*.go'' -not -path ''./vendor/*'' -print -quit | grep -q .; then go test -tags=integration ./internal/store/...; else echo ''no Go packages to test''; fi"'
+    toolchains: 'system'
+    inputs:
+      - '@group(go-sources)'
+    options:
+      cache: false
+
   check:
     deps:
       - 'root:format'

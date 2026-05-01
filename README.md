@@ -38,6 +38,13 @@ go test ./...
 go build -o bin/imgsrv ./cmd/imgsrv
 ```
 
+Run catalog store integration tests, including the rqlite Testcontainers-backed
+variant:
+
+```sh
+moon run root:test-integration
+```
+
 Run the scaffolded API locally:
 
 ```sh
@@ -55,6 +62,10 @@ to opt into a Go CDK blob bucket. S3-compatible storage is not documented as
 supported until a driver and integration tests are added. Explicit `file://`
 blob URLs use Go CDK `fileblob` behavior and are not the hardened default local
 adapter.
+
+SQLite is the default catalog store. Experimental rqlite catalog storage can be
+selected with `--catalog-store rqlite --rqlite-url http://127.0.0.1:4001`; rqlite
+nodes must be started with foreign keys enabled.
 
 Direct CAS serving is enabled by default for sharded immutable blob paths:
 
