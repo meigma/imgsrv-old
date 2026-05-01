@@ -1,36 +1,44 @@
 ---
 title: Catalog And Storage Architecture
-description: The architecture for image identity, immutable catalog records, aliases, staging, and CAS storage.
+description: The architecture for release identity, immutable catalog records, aliases, staging, and CAS storage.
 ---
 
 # Catalog And Storage Architecture
 
-`imgsvr` owns a catalog of published image versions and a content-addressed blob
-store for image files. The catalog is the authoritative logical view of what has
-been published. The content-addressed store is the authoritative byte storage
-for immutable image artifacts.
+`imgsvr` owns a catalog of releases, release versions, image variants, and a
+content-addressed blob store for image files. The catalog is the authoritative
+logical view of what has been published. The content-addressed store is the
+authoritative byte storage for immutable image variant artifacts.
 
 The two move together: published catalog records point at CAS blobs, and dynamic
 simplestreams metadata is generated from committed catalog records.
 
 ## Catalog Model
 
-A published image version is identified by:
+A release is the long-lived image line, for example `k0s-base`. A release
+version is an immutable logical version of that release. An image variant is the
+concrete Incus-publishable artifact set for one operating system, architecture,
+and variant.
+
+A concrete image variant is identified by:
 
 ```text
-(name, version, architecture, variant)
+(release name, version, os, architecture, variant)
 ```
 
-That tuple is immutable once published. It represents a specific image version,
-not a moving channel.
+The release/version pair identifies the logical version. The full tuple
+identifies the concrete published variant. Neither is a moving channel.
 
 Recommended catalog invariants:
 
-- The identity tuple uniquely identifies one published image version.
-- A published image version cannot be modified in place.
-- A tombstoned image version cannot be recreated with different content.
+- `(release, version)` uniquely identifies one immutable release version.
+- `(release version, os, architecture, variant)` uniquely identifies one
+  published image variant.
+- Published release versions and image variants cannot be modified in place.
+- A tombstoned release version or variant cannot be recreated with different
+  content.
 - CAS blobs cannot be overwritten.
-- A mutable alias can move between image versions only through an explicit
+- A mutable alias can move between release versions only through an explicit
   catalog update.
 - API responses distinguish immutable references from mutable aliases.
 
@@ -39,7 +47,7 @@ Human workflows may use mutable aliases such as `stable`.
 
 ## Aliases
 
-Aliases are separate records that point at published image versions.
+Aliases are separate release-scoped records that point at release versions.
 
 The service always creates a version-specific alias, such as:
 
@@ -59,7 +67,8 @@ identifiers for reproducible automation.
 Alias movement should preserve the current target and a minimal movement
 history. The history does not need to become a full audit subsystem in v1, but
 it should record enough context to explain that an alias moved from one immutable
-image version to another.
+release version to another. The simplestreams projection expands release-version
+aliases onto each active concrete image variant.
 
 ## State Store
 
@@ -69,12 +78,12 @@ and recover incomplete publication jobs after restart.
 
 At minimum, the durable state needs to represent:
 
-- published image identity and descriptive metadata
+- releases, release versions, image variants, and descriptive metadata
 - aliases and their current targets
 - minimal alias movement history
 - artifact paths, sizes, and digests
 - Incus fingerprints
-- tombstone state for deleted image versions
+- tombstone state for deleted release versions and image variants
 - job state, progress, and failure details
 
 The exact schema can evolve during implementation. The architectural requirement
@@ -83,14 +92,16 @@ snapshot.
 
 ## Retention And Delete
 
-V1 has no automated retention policy. Published image versions and CAS blobs
-remain until an authenticated administrative delete requests removal.
+V1 has no automated retention policy. Published release versions, image
+variants, and CAS blobs remain until an authenticated administrative delete
+requests removal.
 
-Delete is a tombstone operation for the catalog record. Tombstoned image
-versions stop appearing in generated simplestreams metadata, and their image
-content may be removed from CAS for storage management. The database record
-remains so the original immutable identity cannot be deleted and then recreated
-with different content.
+Delete is a tombstone operation for the catalog record. Tombstoned release
+versions hide all of their image variants; tombstoned variants hide only that
+concrete artifact set. Hidden variants stop appearing in generated
+simplestreams metadata, and their image content may be removed from CAS for
+storage management. The database records remain so original immutable identities
+cannot be deleted and then recreated with different content.
 
 CAS blob removal must preserve the catalog invariants. A blob can be removed only
 when no non-tombstoned catalog record still references it.

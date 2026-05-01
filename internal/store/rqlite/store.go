@@ -243,5 +243,8 @@ func isConflictStatementError(message string) bool {
 
 	return strings.Contains(normalized, "UNIQUE") ||
 		strings.Contains(normalized, "CONSTRAINT FAILED") ||
-		strings.Contains(normalized, "TERMINAL PUBLICATION_JOBS CANNOT CHANGE")
+		strings.Contains(normalized, "TERMINAL PUBLICATION_JOBS CANNOT CHANGE") ||
+		strings.Contains(normalized, "IMMUTABLE") ||
+		strings.Contains(normalized, "CANNOT CHANGE") ||
+		strings.Contains(normalized, "TOMBSTONED")
 }

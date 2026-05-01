@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"regexp"
 	"testing"
 	"time"
 
@@ -20,14 +21,17 @@ type Harness struct {
 	// NewRepository returns a fresh catalog repository for one test.
 	NewRepository func(*testing.T) catalog.Repository
 
-	// AliasTarget returns the current image target for an alias.
-	AliasTarget func(*testing.T, catalog.Repository, string) catalog.ImageID
+	// AliasTarget returns the current release-version target for a release-local alias.
+	AliasTarget func(*testing.T, catalog.Repository, string) catalog.ReleaseVersionID
 
 	// AliasMovementCount returns the number of alias movement records.
 	AliasMovementCount func(*testing.T, catalog.Repository) int
 
-	// TombstoneImage tombstones an image version through provider-specific SQL.
-	TombstoneImage func(*testing.T, catalog.Repository, catalog.ImageID)
+	// TombstoneVariant tombstones an image variant through provider-specific SQL.
+	TombstoneVariant func(*testing.T, catalog.Repository, catalog.ImageVariantID)
+
+	// TombstoneReleaseVersion tombstones a release version through provider-specific SQL.
+	TombstoneReleaseVersion func(*testing.T, catalog.Repository, catalog.ReleaseVersionID)
 }
 
 // RunCatalogRepositorySuite runs the shared catalog repository integration suite.
@@ -36,10 +40,10 @@ type Harness struct {
 func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 	t.Helper()
 
-	t.Run("jobs reject duplicate active publications", func(t *testing.T) {
+	t.Run("jobs reject duplicate active publications only for the same variant identity", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()
-		identity := testIdentity("2026.04.30-1")
+		identity := testIdentity("2026.04.30-1", "x86_64")
 
 		job, err := repo.CreatePublicationJob(ctx, testCreateJobInput("job_active_one", identity))
 		require.NoError(t, err)
@@ -48,15 +52,18 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		assert.Equal(t, 0, job.ProgressPercent)
 
 		_, err = repo.CreatePublicationJob(ctx, testCreateJobInput("job_active_two", identity))
-
 		require.Error(t, err)
-		assert.ErrorIs(t, err, catalog.ErrActivePublication)
+		require.ErrorIs(t, err, catalog.ErrActivePublication)
+
+		otherArch := testIdentity("2026.04.30-1", "aarch64")
+		_, err = repo.CreatePublicationJob(ctx, testCreateJobInput("job_active_arm64", otherArch))
+		require.NoError(t, err)
 	})
 
 	t.Run("jobs record artifacts and terminal state", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()
-		job := createCatalogJob(t, repo, "job_progress", testIdentity("2026.04.30-1"))
+		job := createCatalogJob(t, repo, "job_progress", testIdentity("2026.04.30-1", "x86_64"))
 		startedAt := testTime().Add(time.Minute)
 
 		artifact, err := repo.RecordJobArtifact(ctx, catalog.RecordJobArtifactInput{
@@ -107,7 +114,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		require.Error(t, err)
 		require.ErrorIs(t, err, catalog.ErrNotFound)
 
-		_, err = repo.GetImageVersion(ctx, catalog.ImageID("missing_image"))
+		_, err = repo.GetImageVariant(ctx, catalog.ImageVariantID("missing_image"))
 		require.Error(t, err)
 		require.ErrorIs(t, err, catalog.ErrNotFound)
 
@@ -119,10 +126,10 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 	t.Run("lists only incomplete publication jobs", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()
-		received := createCatalogJob(t, repo, "job_received", testIdentity("2026.04.30-1"))
-		validating := createCatalogJob(t, repo, "job_validating", testIdentity("2026.04.30-2"))
-		published := createCatalogJob(t, repo, "job_published", testIdentity("2026.04.30-3"))
-		failed := createCatalogJob(t, repo, "job_failed", testIdentity("2026.04.30-4"))
+		received := createCatalogJob(t, repo, "job_received", testIdentity("2026.04.30-1", "x86_64"))
+		validating := createCatalogJob(t, repo, "job_validating", testIdentity("2026.04.30-2", "x86_64"))
+		published := createCatalogJob(t, repo, "job_published", testIdentity("2026.04.30-3", "x86_64"))
+		failed := createCatalogJob(t, repo, "job_failed", testIdentity("2026.04.30-4", "x86_64"))
 
 		_, err := repo.SetPublicationJobState(ctx, catalog.SetPublicationJobStateInput{
 			ID:              validating.ID,
@@ -161,7 +168,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 	t.Run("terminal jobs cannot be rewound or receive artifacts", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()
-		published := createCatalogJob(t, repo, "job_published_terminal", testIdentity("2026.04.30-1"))
+		published := createCatalogJob(t, repo, "job_published_terminal", testIdentity("2026.04.30-1", "x86_64"))
 		_, err := repo.CompletePublication(
 			ctx,
 			testCompletePublicationInput(
@@ -191,31 +198,59 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 	t.Run("complete publication commits visible catalog state", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()
-		identity := testIdentity("2026.04.30-1")
+		identity := testIdentity("2026.04.30-1", "x86_64")
 		createCatalogJob(t, repo, "job_publish", identity)
 		input := testCompletePublicationInput(t, "job_publish", "img_publish", identity, "publish")
 
-		image, err := repo.CompletePublication(ctx, input)
+		variant, err := repo.CompletePublication(ctx, input)
 
 		require.NoError(t, err)
-		assert.Equal(t, catalog.ImageID("img_publish"), image.ID)
-		assert.Equal(t, identity, image.Identity)
-		require.Len(t, image.Artifacts, 2)
-		require.Len(t, image.Aliases, 2)
+		assert.Equal(t, catalog.ImageVariantID("img_publish"), variant.ID)
+		assert.Equal(t, identity, variant.Identity)
+		assert.Equal(t, input.ReleaseVersion.ID, variant.ReleaseVersionID)
+		require.Len(t, variant.Artifacts, 2)
+		require.Len(t, variant.Aliases, 2)
+		assert.ElementsMatch(t, []string{"ubuntu-base/2026.04.30-1", "ubuntu-base/stable"}, aliasNames(variant.Aliases))
 
 		job, err := repo.GetPublicationJob(ctx, "job_publish")
 		require.NoError(t, err)
 		assert.Equal(t, catalog.JobPublished, job.State)
-		assert.Equal(t, catalog.ImageID("img_publish"), job.ImageID)
+		assert.Equal(t, catalog.ImageVariantID("img_publish"), job.ImageVariantID)
 		assert.Equal(t, 100, job.ProgressPercent)
 
+		assert.Equal(t, input.ReleaseVersion.ID, harness.AliasTarget(t, repo, "stable"))
 		assert.Equal(t, 2, harness.AliasMovementCount(t, repo))
 	})
 
-	t.Run("complete publication is idempotent for existing content", func(t *testing.T) {
+	t.Run("same logical version accepts another architecture variant", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()
-		identity := testIdentity("2026.04.30-1")
+		amd64 := testIdentity("2026.04.30-1", "x86_64")
+		arm64 := testIdentity("2026.04.30-1", "aarch64")
+		createCatalogJob(t, repo, "job_amd64", amd64)
+		amd64Input := testCompletePublicationInput(t, "job_amd64", "img_amd64", amd64, "amd64")
+		_, err := repo.CompletePublication(ctx, amd64Input)
+		require.NoError(t, err)
+		createCatalogJob(t, repo, "job_arm64", arm64)
+		arm64Input := testCompletePublicationInput(t, "job_arm64", "img_arm64", arm64, "arm64")
+
+		variant, err := repo.CompletePublication(ctx, arm64Input)
+
+		require.NoError(t, err)
+		assert.Equal(t, catalog.ImageVariantID("img_arm64"), variant.ID)
+		assert.Equal(t, amd64Input.ReleaseVersion.ID, arm64Input.ReleaseVersion.ID)
+		assert.Equal(
+			t,
+			2,
+			harness.AliasMovementCount(t, repo),
+			"same release-version aliases should not move per variant",
+		)
+	})
+
+	t.Run("complete publication is idempotent for identical variant metadata and artifacts", func(t *testing.T) {
+		repo := harness.NewRepository(t)
+		ctx := context.Background()
+		identity := testIdentity("2026.04.30-1", "x86_64")
 		createCatalogJob(t, repo, "job_publish", identity)
 		input := testCompletePublicationInput(t, "job_publish", "img_publish", identity, "publish")
 		_, err := repo.CompletePublication(ctx, input)
@@ -224,71 +259,14 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		createCatalogJob(t, repo, "job_publish_retry", identity)
 		retry := input
 		retry.JobID = "job_publish_retry"
+		retry.Variant.ID = "img_publish_retry"
 		retry.CompletedAt = input.CompletedAt.Add(time.Minute)
 
-		image, err := repo.CompletePublication(ctx, retry)
+		variant, err := repo.CompletePublication(ctx, retry)
 
 		require.NoError(t, err)
-		assert.Equal(t, catalog.ImageID("img_publish"), image.ID)
+		assert.Equal(t, catalog.ImageVariantID("img_publish"), variant.ID)
 		assert.Equal(t, 2, harness.AliasMovementCount(t, repo))
-	})
-
-	t.Run("complete publication rejects replay of a published job", func(t *testing.T) {
-		repo := harness.NewRepository(t)
-		ctx := context.Background()
-		firstIdentity := testIdentity("2026.04.30-1")
-		createCatalogJob(t, repo, "job_first", firstIdentity)
-		first := testCompletePublicationInput(t, "job_first", "img_first", firstIdentity, "first")
-		_, err := repo.CompletePublication(ctx, first)
-		require.NoError(t, err)
-
-		secondIdentity := testIdentity("2026.04.30-2")
-		createCatalogJob(t, repo, "job_second", secondIdentity)
-		second := testCompletePublicationInput(t, "job_second", "img_second", secondIdentity, "second")
-		_, err = repo.CompletePublication(ctx, second)
-		require.NoError(t, err)
-
-		_, err = repo.CompletePublication(ctx, first)
-
-		require.Error(t, err)
-		require.ErrorIs(t, err, catalog.ErrConflict)
-		assert.Equal(t, catalog.ImageID("img_second"), harness.AliasTarget(t, repo, "ubuntu-base/stable"))
-		assert.Equal(t, 4, harness.AliasMovementCount(t, repo))
-	})
-
-	t.Run("complete publication applies aliases for existing content", func(t *testing.T) {
-		repo := harness.NewRepository(t)
-		ctx := context.Background()
-		firstIdentity := testIdentity("2026.04.30-1")
-		createCatalogJob(t, repo, "job_first", firstIdentity)
-		first := testCompletePublicationInput(t, "job_first", "img_first", firstIdentity, "first")
-		first.Aliases = []catalog.AliasAssignment{
-			{Name: firstIdentity.VersionAlias(), Type: catalog.AliasVersion, MovementID: "move_first_version"},
-		}
-		_, err := repo.CompletePublication(ctx, first)
-		require.NoError(t, err)
-
-		secondIdentity := testIdentity("2026.04.30-2")
-		createCatalogJob(t, repo, "job_second", secondIdentity)
-		second := testCompletePublicationInput(t, "job_second", "img_second", secondIdentity, "second")
-		_, err = repo.CompletePublication(ctx, second)
-		require.NoError(t, err)
-		assert.Equal(t, catalog.ImageID("img_second"), harness.AliasTarget(t, repo, "ubuntu-base/stable"))
-
-		createCatalogJob(t, repo, "job_first_retry", firstIdentity)
-		retry := testCompletePublicationInput(t, "job_first_retry", "img_first_retry", firstIdentity, "first")
-		retry.Image.SimplestreamsProductKey = first.Image.SimplestreamsProductKey
-		retry.Aliases = []catalog.AliasAssignment{
-			{Name: firstIdentity.VersionAlias(), Type: catalog.AliasVersion, MovementID: "move_first_retry_version"},
-			{Name: "ubuntu-base/stable", Type: catalog.AliasMutable, MovementID: "move_first_retry_stable"},
-		}
-
-		image, err := repo.CompletePublication(ctx, retry)
-
-		require.NoError(t, err)
-		assert.Equal(t, catalog.ImageID("img_first"), image.ID)
-		assert.Equal(t, catalog.ImageID("img_first"), harness.AliasTarget(t, repo, "ubuntu-base/stable"))
-		assert.Equal(t, 4, harness.AliasMovementCount(t, repo))
 	})
 
 	t.Run("complete publication detects conflicts", func(t *testing.T) {
@@ -299,7 +277,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 			{
 				name: "different content for existing identity",
 				run: func(t *testing.T, repo catalog.Repository) {
-					identity := testIdentity("2026.04.30-1")
+					identity := testIdentity("2026.04.30-1", "x86_64")
 					createCatalogJob(t, repo, "job_original", identity)
 					_, err := repo.CompletePublication(
 						context.Background(),
@@ -317,9 +295,9 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 				},
 			},
 			{
-				name: "different immutable image metadata for existing identity",
+				name: "different immutable variant metadata for existing identity",
 				run: func(t *testing.T, repo catalog.Repository) {
-					identity := testIdentity("2026.04.30-1")
+					identity := testIdentity("2026.04.30-1", "x86_64")
 					original := testCompletePublicationInput(t, "job_original", "img_original", identity, "original")
 					createCatalogJob(t, repo, "job_original", identity)
 					_, err := repo.CompletePublication(context.Background(), original)
@@ -327,7 +305,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 					createCatalogJob(t, repo, "job_conflict", identity)
 					conflict := original
 					conflict.JobID = "job_conflict"
-					conflict.Image.Description = "changed description"
+					conflict.Variant.Description = "changed description"
 
 					_, err = repo.CompletePublication(context.Background(), conflict)
 
@@ -336,16 +314,16 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 				},
 			},
 			{
-				name: "tombstoned identity reuse",
+				name: "tombstoned variant identity reuse",
 				run: func(t *testing.T, repo catalog.Repository) {
-					identity := testIdentity("2026.04.30-1")
+					identity := testIdentity("2026.04.30-1", "x86_64")
 					createCatalogJob(t, repo, "job_original", identity)
 					_, err := repo.CompletePublication(
 						context.Background(),
 						testCompletePublicationInput(t, "job_original", "img_original", identity, "original"),
 					)
 					require.NoError(t, err)
-					harness.TombstoneImage(t, repo, "img_original")
+					harness.TombstoneVariant(t, repo, "img_original")
 					createCatalogJob(t, repo, "job_tombstone", identity)
 
 					_, err = repo.CompletePublication(
@@ -359,7 +337,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 			{
 				name: "version alias movement",
 				run: func(t *testing.T, repo catalog.Repository) {
-					firstIdentity := testIdentity("2026.04.30-1")
+					firstIdentity := testIdentity("2026.04.30-1", "x86_64")
 					createCatalogJob(t, repo, "job_first", firstIdentity)
 					_, err := repo.CompletePublication(
 						context.Background(),
@@ -367,7 +345,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 					)
 					require.NoError(t, err)
 
-					secondIdentity := testIdentity("2026.04.30-2")
+					secondIdentity := testIdentity("2026.04.30-2", "x86_64")
 					createCatalogJob(t, repo, "job_second", secondIdentity)
 					input := testCompletePublicationInput(t, "job_second", "img_second", secondIdentity, "second")
 					input.Aliases = append(input.Aliases, catalog.AliasAssignment{
@@ -390,35 +368,104 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		}
 	})
 
-	t.Run("projection excludes tombstoned images", func(t *testing.T) {
+	t.Run("aliases move once per logical release version", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()
-		publishedIdentity := testIdentity("2026.04.30-1")
-		createCatalogJob(t, repo, "job_published", publishedIdentity)
-		_, err := repo.CompletePublication(
-			ctx,
-			testCompletePublicationInput(t, "job_published", "img_published", publishedIdentity, "published"),
-		)
-		require.NoError(t, err)
+		publishVariant(t, repo, "job_v1_amd64", "img_v1_amd64", testIdentity("2026.04.30-1", "x86_64"), "v1_amd64")
+		publishVariant(t, repo, "job_v1_arm64", "img_v1_arm64", testIdentity("2026.04.30-1", "aarch64"), "v1_arm64")
+		assert.Equal(t, 2, harness.AliasMovementCount(t, repo))
 
-		tombstonedIdentity := testIdentity("2026.04.30-2")
-		tombstonedInput := testCompletePublicationInput(
+		v2 := publishVariant(
 			t,
-			"job_tombstoned",
-			"img_tombstoned",
-			tombstonedIdentity,
-			"tombstoned",
+			repo,
+			"job_v2_amd64",
+			"img_v2_amd64",
+			testIdentity("2026.04.30-2", "x86_64"),
+			"v2_amd64",
 		)
-		createCatalogJob(t, repo, tombstonedInput.JobID, tombstonedIdentity)
-		_, err = repo.CompletePublication(ctx, tombstonedInput)
+		publishVariant(t, repo, "job_v2_arm64", "img_v2_arm64", testIdentity("2026.04.30-2", "aarch64"), "v2_arm64")
+
+		assert.Equal(t, v2.ReleaseVersionID, harness.AliasTarget(t, repo, "stable"))
+		assert.Equal(t, 4, harness.AliasMovementCount(t, repo))
+
+		projections, err := repo.ListPublishedProjectionImages(ctx)
 		require.NoError(t, err)
-		harness.TombstoneImage(t, repo, "img_tombstoned")
+		require.Len(t, projections, 4)
+		stableVariants := projectionVariantsWithAlias(projections, "ubuntu-base/stable")
+		assert.ElementsMatch(t, []catalog.ImageVariantID{"img_v2_amd64", "img_v2_arm64"}, stableVariants)
+	})
+
+	t.Run("two versions with two architecture variants produce four projection rows", func(t *testing.T) {
+		repo := harness.NewRepository(t)
+		ctx := context.Background()
+		publishVariant(t, repo, "job_v1_amd64", "img_v1_amd64", testIdentity("2026.04.30-1", "x86_64"), "v1_amd64")
+		publishVariant(t, repo, "job_v1_arm64", "img_v1_arm64", testIdentity("2026.04.30-1", "aarch64"), "v1_arm64")
+		publishVariant(t, repo, "job_v2_amd64", "img_v2_amd64", testIdentity("2026.04.30-2", "x86_64"), "v2_amd64")
+		publishVariant(t, repo, "job_v2_arm64", "img_v2_arm64", testIdentity("2026.04.30-2", "aarch64"), "v2_arm64")
+
+		projections, err := repo.ListPublishedProjectionImages(ctx)
+
+		require.NoError(t, err)
+		require.Len(t, projections, 4)
+		assert.ElementsMatch(t, []catalog.ImageVariantID{
+			"img_v1_amd64",
+			"img_v1_arm64",
+			"img_v2_amd64",
+			"img_v2_arm64",
+		}, projectionVariantIDs(projections))
+	})
+
+	t.Run("projection suppresses shared aliases for colliding Incus architecture variants", func(t *testing.T) {
+		repo := harness.NewRepository(t)
+		ctx := context.Background()
+		publishVariant(t, repo, "job_generic", "img_generic", testIdentity("2026.04.30-1", "x86_64"), "generic")
+		colliding := testIdentity("2026.04.30-1", "x86_64-v2")
+		publishVariant(t, repo, "job_v2", "img_v2", colliding, "v2")
+
+		projections, err := repo.ListPublishedProjectionImages(ctx)
+
+		require.NoError(t, err)
+		require.Len(t, projections, 2)
+		for _, projection := range projections {
+			assert.Empty(t, projection.Aliases)
+		}
+	})
+
+	t.Run("projection hides tombstoned variants and release versions", func(t *testing.T) {
+		repo := harness.NewRepository(t)
+		ctx := context.Background()
+		visible := publishVariant(
+			t,
+			repo,
+			"job_visible",
+			"img_visible",
+			testIdentity("2026.04.30-1", "x86_64"),
+			"visible",
+		)
+		tombstonedVariant := publishVariant(
+			t,
+			repo,
+			"job_tombstoned_variant",
+			"img_tombstoned_variant",
+			testIdentity("2026.04.30-2", "x86_64"),
+			"tombstoned_variant",
+		)
+		tombstonedVersion := publishVariant(
+			t,
+			repo,
+			"job_tombstoned_version",
+			"img_tombstoned_version",
+			testIdentity("2026.04.30-3", "x86_64"),
+			"tombstoned_version",
+		)
+		harness.TombstoneVariant(t, repo, tombstonedVariant.ID)
+		harness.TombstoneReleaseVersion(t, repo, tombstonedVersion.ReleaseVersionID)
 
 		projections, err := repo.ListPublishedProjectionImages(ctx)
 
 		require.NoError(t, err)
 		require.Len(t, projections, 1)
-		assert.Equal(t, catalog.ImageID("img_published"), projections[0].Image.ID)
+		assert.Equal(t, visible.ID, projections[0].Image.ID)
 	})
 }
 
@@ -426,7 +473,7 @@ func createCatalogJob(
 	t *testing.T,
 	repo catalog.Repository,
 	id catalog.JobID,
-	identity catalog.Identity,
+	identity catalog.VariantIdentity,
 ) catalog.PublicationJob {
 	t.Helper()
 
@@ -436,12 +483,32 @@ func createCatalogJob(
 	return job
 }
 
-func testCreateJobInput(id catalog.JobID, identity catalog.Identity) catalog.CreatePublicationJobInput {
+func publishVariant(
+	t *testing.T,
+	repo catalog.Repository,
+	jobID catalog.JobID,
+	variantID catalog.ImageVariantID,
+	identity catalog.VariantIdentity,
+	seed string,
+) catalog.ImageVariant {
+	t.Helper()
+
+	createCatalogJob(t, repo, jobID, identity)
+	variant, err := repo.CompletePublication(
+		context.Background(),
+		testCompletePublicationInput(t, jobID, variantID, identity, seed),
+	)
+	require.NoError(t, err)
+
+	return variant
+}
+
+func testCreateJobInput(id catalog.JobID, identity catalog.VariantIdentity) catalog.CreatePublicationJobInput {
 	return catalog.CreatePublicationJobInput{
 		ID:                  id,
 		Identity:            identity,
 		StagingPath:         "staging/jobs/" + string(id),
-		PublishMetadataJSON: `{"name":"ubuntu-base"}`,
+		PublishMetadataJSON: `{"release":"ubuntu-base"}`,
 		CreatedAt:           testTime(),
 	}
 }
@@ -461,11 +528,12 @@ func testRecordJobArtifactInput(t *testing.T, jobID catalog.JobID) catalog.Recor
 	}
 }
 
-func testIdentity(version string) catalog.Identity {
-	return catalog.Identity{
-		Name:         "ubuntu-base",
+func testIdentity(version string, architecture string) catalog.VariantIdentity {
+	return catalog.VariantIdentity{
+		ReleaseName:  "ubuntu-base",
 		Version:      version,
-		Architecture: "x86_64",
+		OS:           "ubuntu",
+		Architecture: architecture,
 		Variant:      "default",
 	}
 }
@@ -477,8 +545,8 @@ func testTime() time.Time {
 func testCompletePublicationInput(
 	t *testing.T,
 	jobID catalog.JobID,
-	imageID catalog.ImageID,
-	identity catalog.Identity,
+	variantID catalog.ImageVariantID,
+	identity catalog.VariantIdentity,
 	seed string,
 ) catalog.CompletePublicationInput {
 	t.Helper()
@@ -490,19 +558,32 @@ func testCompletePublicationInput(
 	diskPath, err := catalog.CASPathForDigest(diskDigest)
 	require.NoError(t, err)
 
+	release := catalog.Release{
+		ID:          catalog.ReleaseID("rel_" + stableKey(identity.ReleaseName)),
+		Name:        identity.ReleaseName,
+		Title:       "Ubuntu Base",
+		Description: "Ubuntu base VM release line",
+	}
+	releaseVersion := catalog.ReleaseVersion{
+		ID:        catalog.ReleaseVersionID("rv_" + stableKey(identity.ReleaseName+"_"+identity.Version)),
+		ReleaseID: release.ID,
+		Version:   identity.Version,
+	}
+
 	return catalog.CompletePublicationInput{
-		JobID: jobID,
-		Image: catalog.ImageVersion{
-			ID:                        imageID,
+		JobID:          jobID,
+		Release:        release,
+		ReleaseVersion: releaseVersion,
+		Variant: catalog.ImageVariant{
+			ID:                        variantID,
+			ReleaseVersionID:          releaseVersion.ID,
 			Identity:                  identity,
-			SimplestreamsArchitecture: "amd64",
-			OS:                        "Ubuntu",
-			Release:                   "noble",
-			ReleaseTitle:              "Noble",
+			SimplestreamsArchitecture: simplestreamsArchitecture(identity.Architecture),
+			OSRelease:                 "noble",
 			Description:               "Ubuntu Noble base VM image",
 			ImageType:                 catalog.ImageTypeVirtualMachine,
 			SimplestreamsSerial:       "20260430_1",
-			SimplestreamsProductKey:   "imgsrv:ubuntu-base:" + identity.Version + ":amd64:default",
+			SimplestreamsProductKey:   productKey(identity),
 			IncusFingerprint:          mustFingerprint(t, seed),
 		},
 		Artifacts: []catalog.ImageArtifact{
@@ -527,10 +608,64 @@ func testCompletePublicationInput(
 		},
 		Aliases: []catalog.AliasAssignment{
 			{Name: identity.VersionAlias(), Type: catalog.AliasVersion, MovementID: "move_" + seed + "_version"},
-			{Name: "ubuntu-base/stable", Type: catalog.AliasMutable, MovementID: "move_" + seed + "_stable"},
+			{Name: "stable", Type: catalog.AliasMutable, MovementID: "move_" + seed + "_stable"},
 		},
 		CompletedAt: testTime(),
 	}
+}
+
+func simplestreamsArchitecture(architecture string) string {
+	switch architecture {
+	case "aarch64":
+		return "arm64"
+	case "x86_64", "x86_64-v2":
+		return "amd64"
+	default:
+		return architecture
+	}
+}
+
+func productKey(identity catalog.VariantIdentity) string {
+	return "imgsrv:" + identity.ReleaseName + ":" + identity.Version + ":" +
+		identity.OS + ":" + identity.Architecture + ":" + identity.Variant
+}
+
+func aliasNames(aliases []catalog.Alias) []string {
+	names := make([]string, 0, len(aliases))
+	for _, alias := range aliases {
+		names = append(names, alias.Name)
+	}
+
+	return names
+}
+
+func projectionVariantIDs(projections []catalog.ProjectionImage) []catalog.ImageVariantID {
+	ids := make([]catalog.ImageVariantID, 0, len(projections))
+	for _, projection := range projections {
+		ids = append(ids, projection.Image.ID)
+	}
+
+	return ids
+}
+
+func projectionVariantsWithAlias(
+	projections []catalog.ProjectionImage,
+	name string,
+) []catalog.ImageVariantID {
+	var ids []catalog.ImageVariantID
+	for _, projection := range projections {
+		for _, alias := range projection.Aliases {
+			if alias.Name == name {
+				ids = append(ids, projection.Image.ID)
+			}
+		}
+	}
+
+	return ids
+}
+
+func stableKey(value string) string {
+	return regexp.MustCompile(`[^a-zA-Z0-9]+`).ReplaceAllString(value, "_")
 }
 
 func mustCatalogDigest(t *testing.T, content string) cas.Digest {

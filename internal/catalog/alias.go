@@ -9,7 +9,7 @@ const (
 	// AliasVersion is a version-specific alias that must not move.
 	AliasVersion AliasType = "version"
 
-	// AliasMutable is a convenience alias that may move between images.
+	// AliasMutable is a convenience alias that may move between release versions.
 	AliasMutable AliasType = "mutable"
 )
 
@@ -23,21 +23,24 @@ func (aliasType AliasType) Validate() error {
 	}
 }
 
-// Alias describes a current alias target.
+// Alias describes a current release-version alias target.
 type Alias struct {
-	// Name is the alias text clients may resolve.
+	// Name is the materialized alias text clients may resolve.
 	Name string
 
 	// Type describes whether the alias is immutable or mutable.
 	Type AliasType
 
-	// ImageID identifies the image version this alias targets.
-	ImageID ImageID
+	// ReleaseID identifies the release that owns this alias.
+	ReleaseID ReleaseID
+
+	// ReleaseVersionID identifies the release version this alias targets.
+	ReleaseVersionID ReleaseVersionID
 }
 
 // AliasAssignment requests an alias target during publication.
 type AliasAssignment struct {
-	// Name is the alias to attach to the published image.
+	// Name is the release-local alias text to attach to the published release version.
 	Name string
 
 	// Type describes whether the alias is immutable or mutable.

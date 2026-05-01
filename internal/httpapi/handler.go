@@ -53,7 +53,7 @@ type Problem struct {
 func NewHandler(options HandlerOptions) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/images", notImplemented)
-	mux.HandleFunc("GET /api/images/{image_id}", notImplemented)
+	mux.HandleFunc("GET /api/images/{image_variant_id}", notImplemented)
 	mux.HandleFunc("GET /api/jobs/{job_id}", notImplemented)
 	mux.HandleFunc("GET /streams/v1/index.json", notImplemented)
 	mux.HandleFunc("GET /streams/v1/images.json", notImplemented)

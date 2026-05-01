@@ -1,14 +1,39 @@
 -- +goose Up
-CREATE TABLE image_versions (
+CREATE TABLE releases (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
+    title TEXT,
+    description TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX releases_name_unique_idx
+    ON releases (name);
+
+CREATE TABLE release_versions (
+    id TEXT PRIMARY KEY,
+    release_id TEXT NOT NULL,
     version TEXT NOT NULL,
+    published_at TEXT NOT NULL,
+    tombstoned_at TEXT,
+    tombstone_reason TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (release_id) REFERENCES releases (id)
+);
+
+CREATE UNIQUE INDEX release_versions_identity_unique_idx
+    ON release_versions (release_id, version);
+
+CREATE TABLE image_variants (
+    id TEXT PRIMARY KEY,
+    release_version_id TEXT NOT NULL,
+    os TEXT NOT NULL,
+    os_release TEXT,
     architecture TEXT NOT NULL,
     simplestreams_architecture TEXT NOT NULL,
     variant TEXT NOT NULL,
-    os TEXT,
-    release TEXT,
-    release_title TEXT,
     description TEXT,
     image_type TEXT NOT NULL CHECK (image_type = 'virtual-machine'),
     simplestreams_serial TEXT NOT NULL,
@@ -18,14 +43,15 @@ CREATE TABLE image_versions (
     tombstoned_at TEXT,
     tombstone_reason TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (release_version_id) REFERENCES release_versions (id)
 );
 
-CREATE UNIQUE INDEX image_versions_identity_unique_idx
-    ON image_versions (name, version, architecture, variant);
+CREATE UNIQUE INDEX image_variants_identity_unique_idx
+    ON image_variants (release_version_id, os, architecture, variant);
 
-CREATE UNIQUE INDEX image_versions_product_key_unique_idx
-    ON image_versions (simplestreams_product_key);
+CREATE UNIQUE INDEX image_variants_product_key_unique_idx
+    ON image_variants (simplestreams_product_key);
 
 CREATE TABLE cas_blobs (
     algorithm TEXT NOT NULL CHECK (algorithm = 'sha256'),
@@ -47,23 +73,24 @@ CREATE TABLE publication_jobs (
     progress_percent INTEGER NOT NULL DEFAULT 0 CHECK (
         progress_percent >= 0 AND progress_percent <= 100
     ),
-    name TEXT NOT NULL,
+    release_name TEXT NOT NULL,
     version TEXT NOT NULL,
+    os TEXT NOT NULL,
     architecture TEXT NOT NULL,
     variant TEXT NOT NULL,
     staging_path TEXT NOT NULL,
     publish_metadata_json TEXT NOT NULL,
-    image_version_id TEXT,
+    image_variant_id TEXT,
     failure_message TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
     finished_at TEXT,
-    FOREIGN KEY (image_version_id) REFERENCES image_versions (id)
+    FOREIGN KEY (image_variant_id) REFERENCES image_variants (id)
 );
 
 CREATE UNIQUE INDEX publication_jobs_active_identity_unique_idx
-    ON publication_jobs (name, version, architecture, variant)
+    ON publication_jobs (release_name, version, os, architecture, variant)
     WHERE state IN ('received', 'validating', 'packaging', 'publishing');
 
 CREATE TABLE publication_job_artifacts (
@@ -77,57 +104,68 @@ CREATE TABLE publication_job_artifacts (
     FOREIGN KEY (job_id) REFERENCES publication_jobs (id)
 );
 
-CREATE TABLE image_artifacts (
-    image_version_id TEXT NOT NULL,
+CREATE TABLE image_variant_artifacts (
+    image_variant_id TEXT NOT NULL,
     artifact_type TEXT NOT NULL CHECK (artifact_type IN ('incus_metadata', 'root_disk')),
     blob_algorithm TEXT NOT NULL,
     blob_digest TEXT NOT NULL,
     source_sha256 TEXT NOT NULL,
     simplestreams_item_name TEXT NOT NULL,
     simplestreams_ftype TEXT NOT NULL,
-    FOREIGN KEY (image_version_id) REFERENCES image_versions (id),
+    FOREIGN KEY (image_variant_id) REFERENCES image_variants (id),
     FOREIGN KEY (blob_algorithm, blob_digest) REFERENCES cas_blobs (algorithm, digest)
 );
 
-CREATE UNIQUE INDEX image_artifacts_type_unique_idx
-    ON image_artifacts (image_version_id, artifact_type);
+CREATE UNIQUE INDEX image_variant_artifacts_type_unique_idx
+    ON image_variant_artifacts (image_variant_id, artifact_type);
 
-CREATE UNIQUE INDEX image_artifacts_item_unique_idx
-    ON image_artifacts (image_version_id, simplestreams_item_name);
+CREATE UNIQUE INDEX image_variant_artifacts_item_unique_idx
+    ON image_variant_artifacts (image_variant_id, simplestreams_item_name);
 
 CREATE TABLE aliases (
-    alias TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY,
+    release_id TEXT NOT NULL,
+    alias TEXT NOT NULL,
     alias_type TEXT NOT NULL CHECK (alias_type IN ('version', 'mutable')),
-    image_version_id TEXT NOT NULL,
+    release_version_id TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    FOREIGN KEY (image_version_id) REFERENCES image_versions (id)
+    FOREIGN KEY (release_id) REFERENCES releases (id),
+    FOREIGN KEY (release_version_id) REFERENCES release_versions (id)
 );
+
+CREATE UNIQUE INDEX aliases_release_alias_unique_idx
+    ON aliases (release_id, alias);
 
 CREATE TABLE alias_movements (
     id TEXT PRIMARY KEY,
-    alias TEXT NOT NULL,
-    from_image_version_id TEXT,
-    to_image_version_id TEXT NOT NULL,
+    alias_id TEXT NOT NULL,
+    from_release_version_id TEXT,
+    to_release_version_id TEXT NOT NULL,
     job_id TEXT,
     moved_at TEXT NOT NULL,
-    FOREIGN KEY (alias) REFERENCES aliases (alias),
-    FOREIGN KEY (from_image_version_id) REFERENCES image_versions (id),
-    FOREIGN KEY (to_image_version_id) REFERENCES image_versions (id),
+    FOREIGN KEY (alias_id) REFERENCES aliases (id),
+    FOREIGN KEY (from_release_version_id) REFERENCES release_versions (id),
+    FOREIGN KEY (to_release_version_id) REFERENCES release_versions (id),
     FOREIGN KEY (job_id) REFERENCES publication_jobs (id)
 );
 
 -- +goose Down
 DROP TABLE alias_movements;
+DROP INDEX aliases_release_alias_unique_idx;
 DROP TABLE aliases;
-DROP INDEX image_artifacts_item_unique_idx;
-DROP INDEX image_artifacts_type_unique_idx;
-DROP TABLE image_artifacts;
+DROP INDEX image_variant_artifacts_item_unique_idx;
+DROP INDEX image_variant_artifacts_type_unique_idx;
+DROP TABLE image_variant_artifacts;
 DROP TABLE publication_job_artifacts;
 DROP INDEX publication_jobs_active_identity_unique_idx;
 DROP TABLE publication_jobs;
 DROP INDEX cas_blobs_path_unique_idx;
 DROP TABLE cas_blobs;
-DROP INDEX image_versions_product_key_unique_idx;
-DROP INDEX image_versions_identity_unique_idx;
-DROP TABLE image_versions;
+DROP INDEX image_variants_product_key_unique_idx;
+DROP INDEX image_variants_identity_unique_idx;
+DROP TABLE image_variants;
+DROP INDEX release_versions_identity_unique_idx;
+DROP TABLE release_versions;
+DROP INDEX releases_name_unique_idx;
+DROP TABLE releases;
