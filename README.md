@@ -6,12 +6,16 @@ image uploads, record immutable image versions, store image artifacts in a
 content-addressed store, and expose metadata that Incus can consume as a remote
 image source.
 
-Status: early design and repository scaffolding. The service implementation has
-not landed yet; the current product direction is captured in [DESIGN.md](DESIGN.md).
+Status: early implementation and repository scaffolding. The initial Go service
+entrypoint and scaffolded HTTP API exist; publishing, storage, and worker logic
+has not landed yet. The current product direction is captured in [DESIGN.md](DESIGN.md).
 
 ## Repository Layout
 
 - [DESIGN.md](DESIGN.md) — design draft for the initial service shape.
+- [cmd/imgsrv](cmd/imgsrv) — Go service entrypoint.
+- [internal/cli](internal/cli) — Cobra/Viper command wiring.
+- [internal/httpapi](internal/httpapi) — HTTP API adapter.
 - [docs/](docs/) — Docusaurus source for <https://imgsrv.meigma.dev>.
 - [scripts/configure_github_repo.py](scripts/configure_github_repo.py) —
   helper for applying [.github/repository-settings.toml](.github/repository-settings.toml).
@@ -21,9 +25,35 @@ not landed yet; the current product direction is captured in [DESIGN.md](DESIGN.
 
 Prerequisites:
 
+- Go `1.26.2`.
 - Node.js `22.22.2`, matching [.nvmrc](.nvmrc).
 - `npm`.
 - Moon, for repository-level task orchestration.
+
+Run the Go checks:
+
+```sh
+go test ./...
+go build -o bin/imgsrv ./cmd/imgsrv
+```
+
+Run the scaffolded API locally:
+
+```sh
+go run ./cmd/imgsrv start
+```
+
+Server logging defaults to plaintext `slog` records at `info` verbosity. Use
+`--log-format json` or `IMGSRV_LOG_FORMAT=json` for JSON logs, and use
+`--verbosity debug|info|warn|error` or `IMGSRV_VERBOSITY` to control the minimum
+log level.
+
+OpenTelemetry HTTP metrics are exposed on a separate Prometheus scrape listener
+at `127.0.0.1:9464/metrics` by default. Use `--metrics-listen` or
+`IMGSRV_METRICS_LISTEN` to change the listener address, `--metrics-path` or
+`IMGSRV_METRICS_PATH` to change the path, and `--metrics-listen ''` to disable
+the metrics listener. Application packages should receive the configured
+telemetry providers and create package-scoped meters through `Telemetry.Meter`.
 
 Install and run the documentation site locally:
 
