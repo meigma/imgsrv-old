@@ -42,10 +42,12 @@ func TestOpenAppliesCatalogSchema(t *testing.T) {
 		"alias_movements",
 		"aliases",
 		"cas_blobs",
-		"image_artifacts",
-		"image_versions",
+		"image_variant_artifacts",
+		"image_variants",
 		"publication_job_artifacts",
 		"publication_jobs",
+		"release_versions",
+		"releases",
 	}
 	for _, table := range expectedTables {
 		t.Run("table "+table, func(t *testing.T) {
@@ -54,12 +56,15 @@ func TestOpenAppliesCatalogSchema(t *testing.T) {
 	}
 
 	expectedIndexes := []string{
+		"aliases_release_alias_unique_idx",
 		"cas_blobs_path_unique_idx",
-		"image_artifacts_item_unique_idx",
-		"image_artifacts_type_unique_idx",
-		"image_versions_identity_unique_idx",
-		"image_versions_product_key_unique_idx",
+		"image_variant_artifacts_item_unique_idx",
+		"image_variant_artifacts_type_unique_idx",
+		"image_variants_identity_unique_idx",
+		"image_variants_product_key_unique_idx",
 		"publication_jobs_active_identity_unique_idx",
+		"release_versions_identity_unique_idx",
+		"releases_name_unique_idx",
 	}
 	for _, index := range expectedIndexes {
 		t.Run("index "+index, func(t *testing.T) {
@@ -74,14 +79,18 @@ func TestOpenAppliesCatalogSchema(t *testing.T) {
 		"aliases_no_delete",
 		"cas_blobs_no_delete",
 		"cas_blobs_no_update",
-		"image_artifacts_no_delete",
-		"image_artifacts_no_update",
-		"image_versions_guard_update",
-		"image_versions_no_delete",
+		"image_variant_artifacts_no_delete",
+		"image_variant_artifacts_no_update",
+		"image_variants_guard_update",
+		"image_variants_no_delete",
 		"publication_job_artifacts_no_delete",
 		"publication_job_artifacts_no_terminal_insert",
 		"publication_job_artifacts_no_update",
 		"publication_jobs_no_terminal_update",
+		"release_versions_guard_update",
+		"release_versions_no_delete",
+		"releases_guard_update",
+		"releases_no_delete",
 	}
 	for _, trigger := range expectedTriggers {
 		t.Run("trigger "+trigger, func(t *testing.T) {
@@ -121,11 +130,11 @@ func TestOpenRejectsInvalidDataDir(t *testing.T) {
 	assert.Contains(t, err.Error(), "prepare database directory")
 }
 
-func TestCatalogSchemaRejectsDuplicateImageIdentityAfterTombstone(t *testing.T) {
+func TestCatalogSchemaRejectsDuplicateVariantIdentityAfterTombstone(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 
-	insertImageVersion(t, store, imageVersionFixture{
+	insertImageVariant(t, store, imageVariantFixture{
 		ID:            "img_01",
 		ProductKey:    "imgsvr:ubuntu-base:2026.04.30-1:amd64:default",
 		Fingerprint:   "fingerprint-01",
@@ -134,13 +143,13 @@ func TestCatalogSchemaRejectsDuplicateImageIdentityAfterTombstone(t *testing.T) 
 	})
 
 	_, err := store.db.ExecContext(ctx, `
-		INSERT INTO image_versions (
-			id, name, version, architecture, simplestreams_architecture, variant,
+		INSERT INTO image_variants (
+			id, release_version_id, os, architecture, simplestreams_architecture, variant,
 			image_type, simplestreams_serial, simplestreams_product_key, incus_fingerprint,
 			published_at, created_at, updated_at
 		)
 		VALUES (
-			'img_02', 'ubuntu-base', '2026.04.30-1', 'x86_64', 'amd64', 'default',
+			'img_02', 'rv_20260430_1', 'ubuntu', 'x86_64', 'amd64', 'default',
 			'virtual-machine', '20260430_1', 'imgsvr:duplicate', 'fingerprint-02',
 			'2026-04-30T11:00:00Z', '2026-04-30T11:00:00Z', '2026-04-30T11:00:00Z'
 		)
@@ -160,12 +169,12 @@ func TestCatalogSchemaCheckConstraints(t *testing.T) {
 			run: func(t *testing.T, store *Store) {
 				_, err := store.db.ExecContext(context.Background(), `
 					INSERT INTO publication_jobs (
-						id, state, name, version, architecture, variant, staging_path,
+						id, state, release_name, version, os, architecture, variant, staging_path,
 						publish_metadata_json, created_at, updated_at
 					)
 					VALUES (
 						'job_invalid_state', 'waiting', 'ubuntu-base', '2026.04.30-1',
-						'x86_64', 'default', 'staging/jobs/job_invalid_state',
+						'ubuntu', 'x86_64', 'default', 'staging/jobs/job_invalid_state',
 						'{}', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
 					)
 				`)
@@ -193,16 +202,16 @@ func TestCatalogSchemaCheckConstraints(t *testing.T) {
 		{
 			name: "invalid alias type",
 			run: func(t *testing.T, store *Store) {
-				insertImageVersion(t, store, imageVersionFixture{
+				insertImageVariant(t, store, imageVariantFixture{
 					ID:          "img_invalid_alias_type",
 					ProductKey:  "imgsvr:invalid-alias-type",
 					Fingerprint: "fingerprint-invalid-alias-type",
 				})
 
 				_, err := store.db.ExecContext(context.Background(), `
-					INSERT INTO aliases (alias, alias_type, image_version_id, created_at, updated_at)
+					INSERT INTO aliases (id, release_id, alias, alias_type, release_version_id, created_at, updated_at)
 					VALUES (
-						'ubuntu-base/invalid', 'channel', 'img_invalid_alias_type',
+						'alias_invalid', 'rel_ubuntu_base', 'invalid', 'channel', 'rv_20260430_1',
 						'2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
 					)
 				`)
@@ -225,14 +234,15 @@ func TestCatalogSchemaCheckConstraints(t *testing.T) {
 		{
 			name: "invalid image type",
 			run: func(t *testing.T, store *Store) {
+				insertReleaseVersion(t, store, "rv_invalid_type", "2026.04.30-invalid")
 				_, err := store.db.ExecContext(context.Background(), `
-					INSERT INTO image_versions (
-						id, name, version, architecture, simplestreams_architecture, variant,
+					INSERT INTO image_variants (
+						id, release_version_id, os, architecture, simplestreams_architecture, variant,
 						image_type, simplestreams_serial, simplestreams_product_key, incus_fingerprint,
 						published_at, created_at, updated_at
 					)
 					VALUES (
-						'img_invalid_type', 'ubuntu-base', '2026.04.30-invalid', 'x86_64', 'amd64',
+						'img_invalid_type', 'rv_invalid_type', 'ubuntu', 'x86_64', 'amd64',
 						'default', 'container', '20260430_invalid', 'imgsvr:invalid-type',
 						'fingerprint-invalid-type', '2026-04-30T10:00:00Z',
 						'2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
@@ -250,13 +260,13 @@ func TestCatalogSchemaCheckConstraints(t *testing.T) {
 	}
 }
 
-func TestCatalogSchemaRejectsImageArtifactMissingReferences(t *testing.T) {
+func TestCatalogSchemaRejectsVariantArtifactMissingReferences(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 
 	_, err := store.db.ExecContext(ctx, `
-		INSERT INTO image_artifacts (
-			image_version_id, artifact_type, blob_algorithm, blob_digest, source_sha256,
+		INSERT INTO image_variant_artifacts (
+			image_variant_id, artifact_type, blob_algorithm, blob_digest, source_sha256,
 			simplestreams_item_name, simplestreams_ftype
 		)
 		VALUES (
@@ -266,14 +276,14 @@ func TestCatalogSchemaRejectsImageArtifactMissingReferences(t *testing.T) {
 	`)
 	require.Error(t, err)
 
-	insertImageVersion(t, store, imageVersionFixture{
+	insertImageVariant(t, store, imageVariantFixture{
 		ID:          "img_no_blob",
 		ProductKey:  "imgsvr:no-blob",
 		Fingerprint: "fingerprint-no-blob",
 	})
 	_, err = store.db.ExecContext(ctx, `
-		INSERT INTO image_artifacts (
-			image_version_id, artifact_type, blob_algorithm, blob_digest, source_sha256,
+		INSERT INTO image_variant_artifacts (
+			image_variant_id, artifact_type, blob_algorithm, blob_digest, source_sha256,
 			simplestreams_item_name, simplestreams_ftype
 		)
 		VALUES (
@@ -288,13 +298,14 @@ func TestCatalogSchemaSupportsProjectionQueryShape(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 
-	insertImageVersion(t, store, imageVersionFixture{
+	insertImageVariant(t, store, imageVariantFixture{
 		ID:          "img_published",
 		ProductKey:  "imgsvr:published",
 		Fingerprint: "fingerprint-published",
 	})
-	insertImageVersion(t, store, imageVersionFixture{
+	insertImageVariant(t, store, imageVariantFixture{
 		ID:           "img_tombstoned",
+		VersionID:    "rv_20260430_2",
 		Version:      "2026.04.30-2",
 		Serial:       "20260430_2",
 		ProductKey:   "imgsvr:tombstoned",
@@ -303,42 +314,46 @@ func TestCatalogSchemaSupportsProjectionQueryShape(t *testing.T) {
 	})
 	insertCASBlob(t, store, "metadata-digest", "cas/sha256/me/metadata-digest", 123)
 	insertCASBlob(t, store, "disk-digest", "cas/sha256/di/disk-digest", 456)
-	insertImageArtifact(t, store, "img_published", "incus_metadata", "metadata-digest", "incus.tar.xz", "incus.tar.xz")
-	insertImageArtifact(t, store, "img_published", "root_disk", "disk-digest", "disk.qcow2", "disk-kvm.img")
-
-	_, err := store.db.ExecContext(ctx, `
-		INSERT INTO aliases (alias, alias_type, image_version_id, created_at, updated_at)
-		VALUES
-			('ubuntu-base/2026.04.30-1', 'version', 'img_published', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'),
-			('ubuntu-base/stable', 'mutable', 'img_published', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'),
-			('ubuntu-base/2026.04.30-2', 'version', 'img_tombstoned', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z')
-	`)
-	require.NoError(t, err)
+	insertImageVariantArtifact(
+		t,
+		store,
+		"img_published",
+		"incus_metadata",
+		"metadata-digest",
+		"incus.tar.xz",
+		"incus.tar.xz",
+	)
+	insertImageVariantArtifact(t, store, "img_published", "root_disk", "disk-digest", "disk.qcow2", "disk-kvm.img")
+	insertAlias(t, store, "alias_version", "2026.04.30-1", "version", "rv_20260430_1")
+	insertAlias(t, store, "alias_stable", "stable", "mutable", "rv_20260430_1")
+	insertAlias(t, store, "alias_tombstoned", "2026.04.30-2", "version", "rv_20260430_2")
 
 	rows, err := store.db.QueryContext(ctx, `
 		SELECT
-			image_versions.id,
-			COUNT(DISTINCT image_artifacts.artifact_type) AS artifact_count,
+			image_variants.id,
+			COUNT(DISTINCT image_variant_artifacts.artifact_type) AS artifact_count,
 			COUNT(DISTINCT aliases.alias) AS alias_count
-		FROM image_versions
-		JOIN image_artifacts ON image_artifacts.image_version_id = image_versions.id
+		FROM image_variants
+		JOIN release_versions ON release_versions.id = image_variants.release_version_id
+		JOIN image_variant_artifacts ON image_variant_artifacts.image_variant_id = image_variants.id
 		JOIN cas_blobs
-			ON cas_blobs.algorithm = image_artifacts.blob_algorithm
-			AND cas_blobs.digest = image_artifacts.blob_digest
-		LEFT JOIN aliases ON aliases.image_version_id = image_versions.id
-		WHERE image_versions.tombstoned_at IS NULL
-		GROUP BY image_versions.id
+			ON cas_blobs.algorithm = image_variant_artifacts.blob_algorithm
+			AND cas_blobs.digest = image_variant_artifacts.blob_digest
+		LEFT JOIN aliases ON aliases.release_version_id = release_versions.id
+		WHERE image_variants.tombstoned_at IS NULL
+			AND release_versions.tombstoned_at IS NULL
+		GROUP BY image_variants.id
 	`)
 	require.NoError(t, err)
 	defer rows.Close()
 
 	require.True(t, rows.Next())
 
-	var imageID string
+	var variantID string
 	var artifactCount int
 	var aliasCount int
-	require.NoError(t, rows.Scan(&imageID, &artifactCount, &aliasCount))
-	assert.Equal(t, "img_published", imageID)
+	require.NoError(t, rows.Scan(&variantID, &artifactCount, &aliasCount))
+	assert.Equal(t, "img_published", variantID)
 	assert.Equal(t, 2, artifactCount)
 	assert.Equal(t, 2, aliasCount)
 	assert.False(t, rows.Next())
@@ -352,18 +367,38 @@ func TestCatalogSchemaRejectsDuplicateActivePublicationJobs(t *testing.T) {
 
 	_, err := store.db.ExecContext(context.Background(), `
 		INSERT INTO publication_jobs (
-			id, state, name, version, architecture, variant, staging_path,
+			id, state, release_name, version, os, architecture, variant, staging_path,
 			publish_metadata_json, created_at, updated_at
 		)
 		VALUES (
 			'job_active_two', 'publishing', 'ubuntu-base', '2026.04.30-1',
-			'x86_64', 'default', 'staging/jobs/job_active_two',
+			'ubuntu', 'x86_64', 'default', 'staging/jobs/job_active_two',
 			'{}', '2026-04-30T10:01:00Z', '2026-04-30T10:01:00Z'
 		)
 	`)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "constraint")
+}
+
+func TestCatalogSchemaAllowsSameVersionDifferentArchitectureActivePublicationJobs(t *testing.T) {
+	store := openTestStore(t)
+
+	insertPublicationJob(t, store, "job_active_one", "received")
+
+	_, err := store.db.ExecContext(context.Background(), `
+		INSERT INTO publication_jobs (
+			id, state, release_name, version, os, architecture, variant, staging_path,
+			publish_metadata_json, created_at, updated_at
+		)
+		VALUES (
+			'job_active_arm64', 'publishing', 'ubuntu-base', '2026.04.30-1',
+			'ubuntu', 'aarch64', 'default', 'staging/jobs/job_active_arm64',
+			'{}', '2026-04-30T10:01:00Z', '2026-04-30T10:01:00Z'
+		)
+	`)
+
+	require.NoError(t, err)
 }
 
 func TestCatalogSchemaRejectsAppendOnlyTableMutation(t *testing.T) {
@@ -382,15 +417,15 @@ func TestCatalogSchemaRejectsAppendOnlyTableMutation(t *testing.T) {
 			deleteSQL: "DELETE FROM cas_blobs WHERE digest = 'immutable-blob'",
 		},
 		{
-			name: "image artifacts",
+			name: "image variant artifacts",
 			setup: func(t *testing.T, store *Store) {
-				insertImageVersion(t, store, imageVersionFixture{
+				insertImageVariant(t, store, imageVariantFixture{
 					ID:          "img_immutable_artifact",
 					ProductKey:  "imgsvr:immutable-artifact",
 					Fingerprint: "fingerprint-immutable-artifact",
 				})
 				insertCASBlob(t, store, "immutable-artifact", "cas/sha256/im/immutable-artifact", 123)
-				insertImageArtifact(
+				insertImageVariantArtifact(
 					t,
 					store,
 					"img_immutable_artifact",
@@ -401,11 +436,11 @@ func TestCatalogSchemaRejectsAppendOnlyTableMutation(t *testing.T) {
 				)
 			},
 			updateSQL: `
-				UPDATE image_artifacts
+				UPDATE image_variant_artifacts
 				SET simplestreams_item_name = 'changed.tar.xz'
-				WHERE image_version_id = 'img_immutable_artifact'
+				WHERE image_variant_id = 'img_immutable_artifact'
 			`,
-			deleteSQL: "DELETE FROM image_artifacts WHERE image_version_id = 'img_immutable_artifact'",
+			deleteSQL: "DELETE FROM image_variant_artifacts WHERE image_variant_id = 'img_immutable_artifact'",
 		},
 		{
 			name: "publication job artifacts",
@@ -419,14 +454,9 @@ func TestCatalogSchemaRejectsAppendOnlyTableMutation(t *testing.T) {
 		{
 			name: "alias movements",
 			setup: func(t *testing.T, store *Store) {
-				insertImageVersion(t, store, imageVersionFixture{
-					ID:          "img_alias_movement",
-					ProductKey:  "imgsvr:alias-movement",
-					Fingerprint: "fingerprint-alias-movement",
-				})
+				insertAliasGuardFixtures(t, store)
 				insertPublicationJob(t, store, "job_alias_movement", "published")
-				insertAlias(t, store, "ubuntu-base/stable", "mutable", "img_alias_movement")
-				insertAliasMovementFixture(t, store, "move_immutable", "ubuntu-base/stable", "", "img_alias_movement")
+				insertAliasMovementFixture(t, store, "move_immutable", "alias_stable", "", "rv_20260430_1")
 			},
 			updateSQL: "UPDATE alias_movements SET moved_at = '2026-04-30T11:00:00Z' WHERE id = 'move_immutable'",
 			deleteSQL: "DELETE FROM alias_movements WHERE id = 'move_immutable'",
@@ -467,34 +497,64 @@ func TestCatalogSchemaRejectsTerminalPublicationJobArtifactInsert(t *testing.T) 
 	}
 }
 
-func TestCatalogSchemaGuardsImageVersionMutation(t *testing.T) {
+func TestCatalogSchemaGuardsReleaseVersionMutation(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
-	insertImageVersion(t, store, imageVersionFixture{
+	insertReleaseVersion(t, store, "rv_guarded", "2026.04.30-guarded")
+
+	_, err := store.db.ExecContext(ctx, `
+		UPDATE release_versions
+		SET version = '2026.04.30-changed'
+		WHERE id = 'rv_guarded'
+	`)
+	require.Error(t, err)
+
+	_, err = store.db.ExecContext(ctx, "DELETE FROM release_versions WHERE id = 'rv_guarded'")
+	require.Error(t, err)
+
+	_, err = store.db.ExecContext(ctx, `
+		UPDATE release_versions
+		SET tombstoned_at = '2026-04-30T11:00:00Z', tombstone_reason = 'removed'
+		WHERE id = 'rv_guarded'
+	`)
+	require.NoError(t, err)
+
+	_, err = store.db.ExecContext(ctx, `
+		UPDATE release_versions
+		SET tombstone_reason = 'changed reason'
+		WHERE id = 'rv_guarded'
+	`)
+	require.Error(t, err)
+}
+
+func TestCatalogSchemaGuardsImageVariantMutation(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	insertImageVariant(t, store, imageVariantFixture{
 		ID:          "img_guarded",
 		ProductKey:  "imgsvr:guarded",
 		Fingerprint: "fingerprint-guarded",
 	})
 
 	_, err := store.db.ExecContext(ctx, `
-		UPDATE image_versions
+		UPDATE image_variants
 		SET description = 'changed'
 		WHERE id = 'img_guarded'
 	`)
 	require.Error(t, err)
 
-	_, err = store.db.ExecContext(ctx, "DELETE FROM image_versions WHERE id = 'img_guarded'")
+	_, err = store.db.ExecContext(ctx, "DELETE FROM image_variants WHERE id = 'img_guarded'")
 	require.Error(t, err)
 
 	_, err = store.db.ExecContext(ctx, `
-		UPDATE image_versions
+		UPDATE image_variants
 		SET tombstoned_at = '2026-04-30T11:00:00Z', tombstone_reason = 'removed'
 		WHERE id = 'img_guarded'
 	`)
 	require.NoError(t, err)
 
 	_, err = store.db.ExecContext(ctx, `
-		UPDATE image_versions
+		UPDATE image_variants
 		SET tombstone_reason = 'changed reason'
 		WHERE id = 'img_guarded'
 	`)
@@ -509,15 +569,15 @@ func TestCatalogSchemaGuardsAliasMutation(t *testing.T) {
 		}{
 			{
 				name: "alias",
-				sql:  "UPDATE aliases SET alias = 'ubuntu-base/changed' WHERE alias = 'ubuntu-base/stable'",
+				sql:  "UPDATE aliases SET alias = 'changed' WHERE alias = 'stable'",
 			},
 			{
 				name: "type",
-				sql:  "UPDATE aliases SET alias_type = 'version' WHERE alias = 'ubuntu-base/stable'",
+				sql:  "UPDATE aliases SET alias_type = 'version' WHERE alias = 'stable'",
 			},
 			{
 				name: "created at",
-				sql:  "UPDATE aliases SET created_at = '2026-04-30T11:00:00Z' WHERE alias = 'ubuntu-base/stable'",
+				sql:  "UPDATE aliases SET created_at = '2026-04-30T11:00:00Z' WHERE alias = 'stable'",
 			},
 		}
 
@@ -538,8 +598,8 @@ func TestCatalogSchemaGuardsAliasMutation(t *testing.T) {
 
 		_, err := store.db.ExecContext(context.Background(), `
 			UPDATE aliases
-			SET image_version_id = 'img_alias_next', updated_at = '2026-04-30T11:00:00Z'
-			WHERE alias = 'ubuntu-base/2026.04.30-1'
+			SET release_version_id = 'rv_20260430_2', updated_at = '2026-04-30T11:00:00Z'
+			WHERE alias = '2026.04.30-1'
 		`)
 
 		require.Error(t, err)
@@ -551,17 +611,17 @@ func TestCatalogSchemaGuardsAliasMutation(t *testing.T) {
 
 		_, err := store.db.ExecContext(context.Background(), `
 			UPDATE aliases
-			SET image_version_id = 'img_alias_next', updated_at = '2026-04-30T11:00:00Z'
-			WHERE alias = 'ubuntu-base/stable'
+			SET release_version_id = 'rv_20260430_2', updated_at = '2026-04-30T11:00:00Z'
+			WHERE alias = 'stable'
 		`)
 		require.NoError(t, err)
 
-		var imageID string
+		var versionID string
 		require.NoError(t, store.db.QueryRowContext(
 			context.Background(),
-			"SELECT image_version_id FROM aliases WHERE alias = 'ubuntu-base/stable'",
-		).Scan(&imageID))
-		assert.Equal(t, "img_alias_next", imageID)
+			"SELECT release_version_id FROM aliases WHERE alias = 'stable'",
+		).Scan(&versionID))
+		assert.Equal(t, "rv_20260430_2", versionID)
 	})
 
 	t.Run("delete", func(t *testing.T) {
@@ -570,7 +630,7 @@ func TestCatalogSchemaGuardsAliasMutation(t *testing.T) {
 
 		_, err := store.db.ExecContext(
 			context.Background(),
-			"DELETE FROM aliases WHERE alias = 'ubuntu-base/stable'",
+			"DELETE FROM aliases WHERE alias = 'stable'",
 		)
 
 		require.Error(t, err)
@@ -603,8 +663,9 @@ func assertSchemaObjectExists(t *testing.T, store *Store, objectType string, nam
 	assert.Equal(t, name, got)
 }
 
-type imageVersionFixture struct {
+type imageVariantFixture struct {
 	ID            string
+	VersionID     string
 	Version       string
 	Serial        string
 	ProductKey    string
@@ -613,31 +674,59 @@ type imageVersionFixture struct {
 	TombstoneNote string
 }
 
-func insertImageVersion(t *testing.T, store *Store, fixture imageVersionFixture) {
+func insertImageVariant(t *testing.T, store *Store, fixture imageVariantFixture) {
 	t.Helper()
 
+	if fixture.VersionID == "" {
+		fixture.VersionID = "rv_20260430_1"
+	}
 	if fixture.Version == "" {
 		fixture.Version = "2026.04.30-1"
 	}
 	if fixture.Serial == "" {
 		fixture.Serial = "20260430_1"
 	}
+	insertReleaseVersion(t, store, fixture.VersionID, fixture.Version)
 
 	_, err := store.db.ExecContext(context.Background(), `
-		INSERT INTO image_versions (
-			id, name, version, architecture, simplestreams_architecture, variant,
-			os, release, release_title, description, image_type, simplestreams_serial,
-			simplestreams_product_key, incus_fingerprint, published_at, tombstoned_at,
-			tombstone_reason, created_at, updated_at
+		INSERT INTO image_variants (
+			id, release_version_id, os, os_release, architecture, simplestreams_architecture, variant,
+			description, image_type, simplestreams_serial, simplestreams_product_key, incus_fingerprint,
+			published_at, tombstoned_at, tombstone_reason, created_at, updated_at
 		)
 		VALUES (
-			?, 'ubuntu-base', ?, 'x86_64', 'amd64', 'default',
-			'Ubuntu', 'noble', 'Noble', 'Ubuntu Noble base VM image',
-			'virtual-machine', ?, ?, ?, '2026-04-30T10:00:00Z', ?,
-			?, '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
+			?, ?, 'ubuntu', 'noble', 'x86_64', 'amd64', 'default',
+			'Ubuntu Noble base VM image', 'virtual-machine', ?, ?, ?,
+			'2026-04-30T10:00:00Z', ?, ?, '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
 		)
-	`, fixture.ID, fixture.Version, fixture.Serial, fixture.ProductKey, fixture.Fingerprint,
+	`, fixture.ID, fixture.VersionID, fixture.Serial, fixture.ProductKey, fixture.Fingerprint,
 		nullableString(fixture.TombstonedAt), nullableString(fixture.TombstoneNote))
+	require.NoError(t, err)
+}
+
+func insertReleaseVersion(t *testing.T, store *Store, id string, version string) {
+	t.Helper()
+
+	insertRelease(t, store)
+	_, err := store.db.ExecContext(context.Background(), `
+		INSERT OR IGNORE INTO release_versions (
+			id, release_id, version, published_at, created_at, updated_at
+		)
+		VALUES (?, 'rel_ubuntu_base', ?, '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z')
+	`, id, version)
+	require.NoError(t, err)
+}
+
+func insertRelease(t *testing.T, store *Store) {
+	t.Helper()
+
+	_, err := store.db.ExecContext(context.Background(), `
+		INSERT OR IGNORE INTO releases (id, name, title, description, created_at, updated_at)
+		VALUES (
+			'rel_ubuntu_base', 'ubuntu-base', 'Ubuntu Base', 'Ubuntu base VM release line',
+			'2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
+		)
+	`)
 	require.NoError(t, err)
 }
 
@@ -646,11 +735,11 @@ func insertPublicationJob(t *testing.T, store *Store, id string, state string) {
 
 	_, err := store.db.ExecContext(context.Background(), `
 		INSERT INTO publication_jobs (
-			id, state, name, version, architecture, variant, staging_path,
+			id, state, release_name, version, os, architecture, variant, staging_path,
 			publish_metadata_json, created_at, updated_at
 		)
 		VALUES (
-			?, ?, 'ubuntu-base', '2026.04.30-1', 'x86_64', 'default', ?,
+			?, ?, 'ubuntu-base', '2026.04.30-1', 'ubuntu', 'x86_64', 'default', ?,
 			'{}', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
 		)
 	`, id, state, "staging/jobs/"+id)
@@ -679,10 +768,10 @@ func insertCASBlob(t *testing.T, store *Store, digest string, path string, size 
 	require.NoError(t, err)
 }
 
-func insertImageArtifact(
+func insertImageVariantArtifact(
 	t *testing.T,
 	store *Store,
-	imageID string,
+	variantID string,
 	artifactType string,
 	digest string,
 	itemName string,
@@ -691,41 +780,43 @@ func insertImageArtifact(
 	t.Helper()
 
 	_, err := store.db.ExecContext(context.Background(), `
-		INSERT INTO image_artifacts (
-			image_version_id, artifact_type, blob_algorithm, blob_digest, source_sha256,
+		INSERT INTO image_variant_artifacts (
+			image_variant_id, artifact_type, blob_algorithm, blob_digest, source_sha256,
 			simplestreams_item_name, simplestreams_ftype
 		)
 		VALUES (?, ?, 'sha256', ?, ?, ?, ?)
-	`, imageID, artifactType, digest, "source-"+digest, itemName, ftype)
+	`, variantID, artifactType, digest, "source-"+digest, itemName, ftype)
 	require.NoError(t, err)
 }
 
 func insertAliasGuardFixtures(t *testing.T, store *Store) {
 	t.Helper()
 
-	insertImageVersion(t, store, imageVersionFixture{
+	insertImageVariant(t, store, imageVariantFixture{
 		ID:          "img_alias_current",
 		ProductKey:  "imgsvr:alias-current",
 		Fingerprint: "fingerprint-alias-current",
 	})
-	insertImageVersion(t, store, imageVersionFixture{
+	insertImageVariant(t, store, imageVariantFixture{
 		ID:          "img_alias_next",
+		VersionID:   "rv_20260430_2",
 		Version:     "2026.04.30-2",
 		Serial:      "20260430_2",
 		ProductKey:  "imgsvr:alias-next",
 		Fingerprint: "fingerprint-alias-next",
 	})
-	insertAlias(t, store, "ubuntu-base/2026.04.30-1", "version", "img_alias_current")
-	insertAlias(t, store, "ubuntu-base/stable", "mutable", "img_alias_current")
+	insertAlias(t, store, "alias_version", "2026.04.30-1", "version", "rv_20260430_1")
+	insertAlias(t, store, "alias_stable", "stable", "mutable", "rv_20260430_1")
 }
 
-func insertAlias(t *testing.T, store *Store, alias string, aliasType string, imageID string) {
+func insertAlias(t *testing.T, store *Store, id string, alias string, aliasType string, versionID string) {
 	t.Helper()
 
+	insertReleaseVersion(t, store, versionID, versionForReleaseVersionID(versionID))
 	_, err := store.db.ExecContext(context.Background(), `
-		INSERT INTO aliases (alias, alias_type, image_version_id, created_at, updated_at)
-		VALUES (?, ?, ?, '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z')
-	`, alias, aliasType, imageID)
+		INSERT INTO aliases (id, release_id, alias, alias_type, release_version_id, created_at, updated_at)
+		VALUES (?, 'rel_ubuntu_base', ?, ?, ?, '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z')
+	`, id, alias, aliasType, versionID)
 	require.NoError(t, err)
 }
 
@@ -733,19 +824,28 @@ func insertAliasMovementFixture(
 	t *testing.T,
 	store *Store,
 	id string,
-	alias string,
-	fromImageID string,
-	toImageID string,
+	aliasID string,
+	fromVersionID string,
+	toVersionID string,
 ) {
 	t.Helper()
 
 	_, err := store.db.ExecContext(context.Background(), `
 		INSERT INTO alias_movements (
-			id, alias, from_image_version_id, to_image_version_id, moved_at
+			id, alias_id, from_release_version_id, to_release_version_id, moved_at
 		)
 		VALUES (?, ?, ?, ?, '2026-04-30T10:00:00Z')
-	`, id, alias, nullableString(fromImageID), toImageID)
+	`, id, aliasID, nullableString(fromVersionID), toVersionID)
 	require.NoError(t, err)
+}
+
+func versionForReleaseVersionID(versionID string) string {
+	switch versionID {
+	case "rv_20260430_2":
+		return "2026.04.30-2"
+	default:
+		return "2026.04.30-1"
+	}
 }
 
 func nullableString(value string) any {

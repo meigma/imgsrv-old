@@ -12,10 +12,10 @@ type JobRepository interface {
 	ListIncompletePublicationJobs(context.Context) ([]PublicationJob, error)
 }
 
-// ImageRepository reads immutable image versions.
-type ImageRepository interface {
-	GetImageVersion(context.Context, ImageID) (ImageVersion, error)
-	GetImageVersionByIdentity(context.Context, Identity) (ImageVersion, error)
+// VariantRepository reads immutable image variants.
+type VariantRepository interface {
+	GetImageVariant(context.Context, ImageVariantID) (ImageVariant, error)
+	GetImageVariantByIdentity(context.Context, VariantIdentity) (ImageVariant, error)
 }
 
 // ProjectionRepository reads catalog state for generated simplestreams metadata.
@@ -25,13 +25,13 @@ type ProjectionRepository interface {
 
 // PublicationRepository commits completed publication work.
 type PublicationRepository interface {
-	CompletePublication(context.Context, CompletePublicationInput) (ImageVersion, error)
+	CompletePublication(context.Context, CompletePublicationInput) (ImageVariant, error)
 }
 
 // Repository groups the catalog operations needed by application adapters.
 type Repository interface {
 	JobRepository
-	ImageRepository
+	VariantRepository
 	ProjectionRepository
 	PublicationRepository
 }

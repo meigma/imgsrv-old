@@ -12,25 +12,22 @@ const (
 	requiredSplitVMArtifactCount = 2
 )
 
-// ImageVersion describes a durable immutable image version.
-type ImageVersion struct {
-	// ID identifies the image version.
-	ID ImageID
+// ImageVariant describes a concrete immutable Incus image variant.
+type ImageVariant struct {
+	// ID identifies the concrete image variant.
+	ID ImageVariantID
 
-	// Identity is the immutable publisher-facing identity.
-	Identity Identity
+	// ReleaseVersionID identifies the logical release version this variant belongs to.
+	ReleaseVersionID ReleaseVersionID
+
+	// Identity is the immutable publisher-facing variant identity.
+	Identity VariantIdentity
 
 	// SimplestreamsArchitecture is the normalized architecture emitted to simplestreams.
 	SimplestreamsArchitecture string
 
-	// OS is the optional operating system label.
-	OS string
-
-	// Release is the optional OS release value.
-	Release string
-
-	// ReleaseTitle is the optional display title for the release.
-	ReleaseTitle string
+	// OSRelease is the optional operating system release value emitted to simplestreams.
+	OSRelease string
 
 	// Description is the optional image description.
 	Description string
@@ -47,67 +44,76 @@ type ImageVersion struct {
 	// IncusFingerprint is the Incus fingerprint derived from image artifacts.
 	IncusFingerprint string
 
-	// PublishedAt is when the image became visible in the catalog.
+	// PublishedAt is when the image variant became visible in the catalog.
 	PublishedAt time.Time
 
-	// TombstonedAt is set when the image version has been deleted.
+	// TombstonedAt is set when the image variant has been deleted.
 	TombstonedAt *time.Time
 
-	// TombstoneReason explains why the image was tombstoned.
+	// TombstoneReason explains why the image variant was tombstoned.
 	TombstoneReason string
 
-	// CreatedAt is when the image record was created.
+	// CreatedAt is when the image variant record was created.
 	CreatedAt time.Time
 
-	// UpdatedAt is when the image record was last changed.
+	// UpdatedAt is when the image variant record was last changed.
 	UpdatedAt time.Time
 
-	// Artifacts are the artifacts attached to the image.
+	// Artifacts are the artifacts attached to the image variant.
 	Artifacts []ImageArtifact
 
-	// Aliases are current aliases targeting the image.
+	// Aliases are current release-version aliases targeting the owning release version.
 	Aliases []Alias
 }
 
-// ValidateForPublication verifies that the image version can be inserted by a publication transaction.
-func (image ImageVersion) ValidateForPublication() error {
-	if err := image.ID.Validate(); err != nil {
+// ValidateForPublication verifies that the image variant can be inserted by a publication transaction.
+func (variant ImageVariant) ValidateForPublication() error {
+	if err := variant.ID.Validate(); err != nil {
 		return err
 	}
-	if err := image.Identity.Validate(); err != nil {
+	if err := variant.ReleaseVersionID.Validate(); err != nil {
 		return err
 	}
-	if image.SimplestreamsArchitecture == "" {
+	if err := variant.Identity.Validate(); err != nil {
+		return err
+	}
+	if variant.SimplestreamsArchitecture == "" {
 		return fmt.Errorf("%w: simplestreams architecture is required", ErrInvalid)
 	}
-	if image.ImageType != ImageTypeVirtualMachine {
-		return fmt.Errorf("%w: invalid image type %q", ErrInvalid, image.ImageType)
+	if variant.ImageType != ImageTypeVirtualMachine {
+		return fmt.Errorf("%w: invalid image type %q", ErrInvalid, variant.ImageType)
 	}
-	if image.SimplestreamsSerial == "" {
+	if variant.SimplestreamsSerial == "" {
 		return fmt.Errorf("%w: simplestreams serial is required", ErrInvalid)
 	}
-	if image.SimplestreamsProductKey == "" {
+	if variant.SimplestreamsProductKey == "" {
 		return fmt.Errorf("%w: simplestreams product key is required", ErrInvalid)
 	}
-	if image.IncusFingerprint == "" {
+	if variant.IncusFingerprint == "" {
 		return fmt.Errorf("%w: incus fingerprint is required", ErrInvalid)
 	}
 
 	return nil
 }
 
-// CompletePublicationInput commits a verified publication into visible catalog state.
+// CompletePublicationInput commits verified publication work into visible catalog state.
 type CompletePublicationInput struct {
 	// JobID identifies the publication job to complete.
 	JobID JobID
 
-	// Image is the image version being published.
-	Image ImageVersion
+	// Release is the release line being published.
+	Release Release
 
-	// Artifacts are the CAS-backed artifacts for the image.
+	// ReleaseVersion is the logical release version being published.
+	ReleaseVersion ReleaseVersion
+
+	// Variant is the concrete image variant being published.
+	Variant ImageVariant
+
+	// Artifacts are the CAS-backed artifacts for the image variant.
 	Artifacts []ImageArtifact
 
-	// Aliases are aliases to attach to the image.
+	// Aliases are release-version aliases to attach to the release version.
 	Aliases []AliasAssignment
 
 	// CompletedAt is the caller-supplied completion timestamp.
@@ -119,13 +125,31 @@ func (input CompletePublicationInput) Validate() error {
 	if err := input.JobID.Validate(); err != nil {
 		return err
 	}
-	if err := input.Image.ValidateForPublication(); err != nil {
+	if err := input.Release.Validate(); err != nil {
 		return err
+	}
+	if err := input.ReleaseVersion.Validate(); err != nil {
+		return err
+	}
+	if input.ReleaseVersion.ReleaseID != input.Release.ID {
+		return fmt.Errorf("%w: release version must belong to release", ErrInvalid)
+	}
+	if err := input.Variant.ValidateForPublication(); err != nil {
+		return err
+	}
+	if input.Variant.ReleaseVersionID != input.ReleaseVersion.ID {
+		return fmt.Errorf("%w: image variant must belong to release version", ErrInvalid)
+	}
+	if input.Variant.Identity.ReleaseName != input.Release.Name {
+		return fmt.Errorf("%w: variant release name does not match release", ErrInvalid)
+	}
+	if input.Variant.Identity.Version != input.ReleaseVersion.Version {
+		return fmt.Errorf("%w: variant version does not match release version", ErrInvalid)
 	}
 	if err := validatePublicationArtifacts(input.Artifacts); err != nil {
 		return err
 	}
-	if err := validatePublicationAliases(input.Image.Identity, input.Aliases); err != nil {
+	if err := validatePublicationAliases(input.Variant.Identity, input.Aliases); err != nil {
 		return err
 	}
 	if input.CompletedAt.IsZero() {
@@ -164,7 +188,7 @@ func requireSplitVMArtifactTypes(artifactTypes map[ArtifactType]struct{}) error 
 	return nil
 }
 
-func validatePublicationAliases(identity Identity, aliases []AliasAssignment) error {
+func validatePublicationAliases(identity VariantIdentity, aliases []AliasAssignment) error {
 	seenAliases := make(map[string]struct{}, len(aliases))
 	hasVersionAlias := false
 	versionAlias := identity.VersionAlias()

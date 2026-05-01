@@ -7,9 +7,10 @@ description: System architecture for imgsvr.
 # Architecture
 
 `imgsvr` is an Incus image publishing service. It accepts authenticated image
-uploads from publishers, records immutable image versions, stores image artifacts
-in content-addressed storage, and exposes a simplestreams-compatible read
-interface that Incus clients can consume as a remote image server.
+uploads from publishers, tracks durable releases and immutable release versions,
+stores concrete image variant artifacts in content-addressed storage, and
+exposes a simplestreams-compatible read interface that Incus clients can consume
+as a remote image server.
 
 The service is deliberately narrow. It is not an OCI registry, an image builder,
 or a general artifact store. V1 proves the smallest useful architecture for
@@ -63,15 +64,18 @@ V1 accepts split VM inputs only: product metadata, an Incus metadata tarball, an
 a qcow2 root disk. Publishers provide the Incus metadata tarball; `imgsvr` does
 not generate metadata from a bare disk.
 
-Published image versions are immutable. The tuple `(name, version, architecture,
-variant)` identifies one image version and cannot be reused for different
-content. Delete is a tombstone operation: deleted images disappear from
-simplestreams metadata and their CAS content may be removed, but the catalog
-record remains so immutable identities cannot be recreated with different bytes.
+The catalog model separates three concerns: a release is the long-lived image
+line, a release version is an immutable logical version of that release, and an
+image variant is the concrete Incus-publishable `(os, architecture, variant)`
+artifact set. A release version can have multiple image variants. Delete is a
+tombstone operation: tombstoned release versions or variants disappear from
+simplestreams metadata and their CAS content may be removed, but catalog records
+remain so immutable identities cannot be recreated with different bytes.
 
-Aliases are mutable catalog records. Upload metadata may attach aliases as part
-of publication, and alias movement should preserve enough history to explain
-which immutable image version an alias moved from and to.
+Aliases are release-scoped catalog records that target release versions. Upload
+metadata may attach aliases as part of publication, and alias movement should
+preserve enough history to explain which immutable release version an alias moved
+from and to.
 
 The simplestreams remote lives at the site root for v1. The generated
 `index.json` and `images.json` responses include only published split VM images,
@@ -88,8 +92,8 @@ image-format support are future evolution points, not v1 requirements.
   describes the write API, accepted inputs, publication job model, metadata
   responsibility, idempotency, aliases, and security boundary.
 - [Catalog And Storage Architecture](./catalog-and-storage.md)
-  describes image identity, immutable catalog records, aliases, tombstone delete,
-  SQLite state, staging, and CAS layout.
+  describes release identity, immutable release versions and variants, aliases,
+  tombstone delete, SQLite state, staging, and CAS layout.
 - [Simplestreams Projection Architecture](./simplestreams-projection.md)
   describes how committed catalog state becomes simplestreams `index.json`,
   `images.json`, product keys, serials, aliases, and Incus-visible behavior.

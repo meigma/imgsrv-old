@@ -86,7 +86,7 @@ func (input RecordJobArtifactInput) Validate() error {
 	return input.Artifact.Validate()
 }
 
-// ImageArtifact describes an artifact attached to a published image version.
+// ImageArtifact describes an artifact attached to a published image variant.
 type ImageArtifact struct {
 	// Type identifies the artifact role.
 	Type ArtifactType

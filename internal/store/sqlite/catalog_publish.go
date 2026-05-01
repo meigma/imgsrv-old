@@ -15,12 +15,12 @@ import (
 func (store *Store) CompletePublication(
 	ctx context.Context,
 	input catalog.CompletePublicationInput,
-) (catalog.ImageVersion, error) {
+) (catalog.ImageVariant, error) {
 	if err := input.Validate(); err != nil {
-		return catalog.ImageVersion{}, err
+		return catalog.ImageVariant{}, err
 	}
 
-	var published catalog.ImageVersion
+	var published catalog.ImageVariant
 	err := store.withTx(ctx, func(tx *sql.Tx) error {
 		var txErr error
 		published, txErr = completePublicationTx(ctx, tx, input)
@@ -28,7 +28,7 @@ func (store *Store) CompletePublication(
 		return txErr
 	})
 	if err != nil {
-		return catalog.ImageVersion{}, err
+		return catalog.ImageVariant{}, err
 	}
 
 	return published, nil
@@ -38,21 +38,29 @@ func completePublicationTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	input catalog.CompletePublicationInput,
-) (catalog.ImageVersion, error) {
+) (catalog.ImageVariant, error) {
 	job, err := getPublicationJob(ctx, tx, input.JobID)
 	if err != nil {
-		return catalog.ImageVersion{}, err
+		return catalog.ImageVariant{}, err
 	}
 	if validateErr := validatePublicationJobForCompletion(job, input); validateErr != nil {
-		return catalog.ImageVersion{}, validateErr
+		return catalog.ImageVariant{}, validateErr
+	}
+	releaseErr := ensureRelease(ctx, tx, input.Release, input.CompletedAt)
+	if releaseErr != nil {
+		return catalog.ImageVariant{}, releaseErr
+	}
+	versionErr := ensureReleaseVersion(ctx, tx, input.ReleaseVersion, input.CompletedAt)
+	if versionErr != nil {
+		return catalog.ImageVariant{}, versionErr
 	}
 
-	existing, err := getImageVersionByIdentityTx(ctx, tx, input.Image.Identity)
+	existing, err := getImageVariantByIdentityTx(ctx, tx, input.Variant.Identity)
 	if err == nil {
 		return completeExistingPublication(ctx, tx, existing, input)
 	}
 	if !errors.Is(err, catalog.ErrNotFound) {
-		return catalog.ImageVersion{}, err
+		return catalog.ImageVariant{}, err
 	}
 
 	return insertNewPublication(ctx, tx, input)
@@ -68,11 +76,14 @@ func validatePublicationJobForCompletion(
 	if job.State == catalog.JobPublished {
 		return fmt.Errorf("%w: publication job %q already published", catalog.ErrConflict, input.JobID)
 	}
-	if job.Identity != input.Image.Identity {
-		return fmt.Errorf("%w: publication job identity does not match image identity", catalog.ErrConflict)
+	if job.Identity != input.Variant.Identity {
+		return fmt.Errorf("%w: publication job identity does not match variant identity", catalog.ErrConflict)
 	}
-	if job.ImageID != "" && job.ImageID != input.Image.ID {
-		return fmt.Errorf("%w: publication job already references image %q", catalog.ErrConflict, job.ImageID)
+	if job.ImageVariantID != "" && job.ImageVariantID != input.Variant.ID {
+		return fmt.Errorf("%w: publication job already references image variant %q",
+			catalog.ErrConflict,
+			job.ImageVariantID,
+		)
 	}
 
 	return nil
@@ -81,79 +92,178 @@ func validatePublicationJobForCompletion(
 func completeExistingPublication(
 	ctx context.Context,
 	tx *sql.Tx,
-	existing catalog.ImageVersion,
+	existing catalog.ImageVariant,
 	input catalog.CompletePublicationInput,
-) (catalog.ImageVersion, error) {
+) (catalog.ImageVariant, error) {
 	if existing.TombstonedAt != nil {
-		return catalog.ImageVersion{}, fmt.Errorf("%w: image identity is tombstoned", catalog.ErrConflict)
+		return catalog.ImageVariant{}, fmt.Errorf("%w: image variant identity is tombstoned", catalog.ErrConflict)
 	}
 	if !samePublishedContent(existing, input) {
-		return catalog.ImageVersion{}, fmt.Errorf(
-			"%w: image identity already exists with different content",
+		return catalog.ImageVariant{}, fmt.Errorf(
+			"%w: image variant identity already exists with different content",
 			catalog.ErrConflict,
 		)
 	}
 	if err := applyAliasAssignments(
 		ctx,
 		tx,
-		existing.ID,
+		input.Release,
+		input.ReleaseVersion.ID,
 		input.JobID,
 		input.Aliases,
 		formatTimestamp(input.CompletedAt),
 	); err != nil {
-		return catalog.ImageVersion{}, err
+		return catalog.ImageVariant{}, err
 	}
 	if err := markJobPublished(ctx, tx, input.JobID, existing.ID, input.CompletedAt); err != nil {
-		return catalog.ImageVersion{}, err
+		return catalog.ImageVariant{}, err
 	}
 
-	return getImageVersion(ctx, tx, "image_versions.id = ?", existing.ID)
+	return getImageVariant(ctx, tx, "image_variants.id = ?", existing.ID)
 }
 
 func insertNewPublication(
 	ctx context.Context,
 	tx *sql.Tx,
 	input catalog.CompletePublicationInput,
-) (catalog.ImageVersion, error) {
+) (catalog.ImageVariant, error) {
 	if err := insertCASBlobs(ctx, tx, input.Artifacts, input.CompletedAt); err != nil {
-		return catalog.ImageVersion{}, err
+		return catalog.ImageVariant{}, err
 	}
-	if err := insertPublishedImageVersion(ctx, tx, input); err != nil {
-		return catalog.ImageVersion{}, err
+	if err := insertPublishedImageVariant(ctx, tx, input); err != nil {
+		return catalog.ImageVariant{}, err
 	}
-	if err := insertImageArtifacts(ctx, tx, input.Image.ID, input.Artifacts); err != nil {
-		return catalog.ImageVersion{}, err
+	if err := insertImageArtifacts(ctx, tx, input.Variant.ID, input.Artifacts); err != nil {
+		return catalog.ImageVariant{}, err
 	}
 	if err := applyAliasAssignments(
 		ctx,
 		tx,
-		input.Image.ID,
+		input.Release,
+		input.ReleaseVersion.ID,
 		input.JobID,
 		input.Aliases,
 		formatTimestamp(input.CompletedAt),
 	); err != nil {
-		return catalog.ImageVersion{}, err
+		return catalog.ImageVariant{}, err
 	}
-	if err := markJobPublished(ctx, tx, input.JobID, input.Image.ID, input.CompletedAt); err != nil {
-		return catalog.ImageVersion{}, err
+	if err := markJobPublished(ctx, tx, input.JobID, input.Variant.ID, input.CompletedAt); err != nil {
+		return catalog.ImageVariant{}, err
 	}
 
-	return getImageVersion(ctx, tx, "image_versions.id = ?", input.Image.ID)
+	return getImageVariant(ctx, tx, "image_variants.id = ?", input.Variant.ID)
 }
 
-func getImageVersionByIdentityTx(
+func ensureRelease(ctx context.Context, tx *sql.Tx, release catalog.Release, createdAt time.Time) error {
+	var existing catalog.Release
+	var title sql.NullString
+	var description sql.NullString
+	err := tx.QueryRowContext(ctx, `
+		SELECT id, name, title, description
+		FROM releases
+		WHERE name = ?
+	`, release.Name).Scan(&existing.ID, &existing.Name, &title, &description)
+	if err == nil {
+		existing.Title = emptyWhenNull(title)
+		existing.Description = emptyWhenNull(description)
+		if existing.ID != release.ID ||
+			existing.Title != release.Title ||
+			existing.Description != release.Description {
+			return fmt.Errorf("%w: release %q already exists with different metadata",
+				catalog.ErrConflict,
+				release.Name,
+			)
+		}
+
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read release %q: %w", release.Name, err)
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO releases (id, name, title, description, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`,
+		release.ID,
+		release.Name,
+		sqlNullableString(release.Title),
+		sqlNullableString(release.Description),
+		formatTimestamp(createdAt),
+		formatTimestamp(createdAt),
+	)
+	if err != nil {
+		return fmt.Errorf("%w: insert release %q: %w", catalog.ErrConflict, release.Name, err)
+	}
+
+	return nil
+}
+
+func ensureReleaseVersion(
 	ctx context.Context,
 	tx *sql.Tx,
-	identity catalog.Identity,
-) (catalog.ImageVersion, error) {
-	return getImageVersion(ctx, tx, `
-		image_versions.name = ?
-		AND image_versions.version = ?
-		AND image_versions.architecture = ?
-		AND image_versions.variant = ?
+	version catalog.ReleaseVersion,
+	publishedAt time.Time,
+) error {
+	var existingID catalog.ReleaseVersionID
+	var tombstonedAt sql.NullString
+	err := tx.QueryRowContext(ctx, `
+		SELECT id, tombstoned_at
+		FROM release_versions
+		WHERE release_id = ? AND version = ?
+	`, version.ReleaseID, version.Version).Scan(&existingID, &tombstonedAt)
+	if err == nil {
+		if existingID != version.ID {
+			return fmt.Errorf("%w: release version %q already exists with different id",
+				catalog.ErrConflict,
+				version.Version,
+			)
+		}
+		if tombstonedAt.Valid {
+			return fmt.Errorf("%w: release version %q is tombstoned", catalog.ErrConflict, version.Version)
+		}
+
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read release version %q: %w", version.Version, err)
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO release_versions (
+			id, release_id, version, published_at, created_at, updated_at
+		)
+		VALUES (?, ?, ?, ?, ?, ?)
 	`,
-		identity.Name,
+		version.ID,
+		version.ReleaseID,
+		version.Version,
+		formatTimestamp(publishedAt),
+		formatTimestamp(publishedAt),
+		formatTimestamp(publishedAt),
+	)
+	if err != nil {
+		return fmt.Errorf("%w: insert release version %q: %w", catalog.ErrConflict, version.Version, err)
+	}
+
+	return nil
+}
+
+func getImageVariantByIdentityTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	identity catalog.VariantIdentity,
+) (catalog.ImageVariant, error) {
+	return getImageVariant(ctx, tx, `
+		releases.name = ?
+		AND release_versions.version = ?
+		AND image_variants.os = ?
+		AND image_variants.architecture = ?
+		AND image_variants.variant = ?
+	`,
+		identity.ReleaseName,
 		identity.Version,
+		identity.OS,
 		identity.Architecture,
 		identity.Variant,
 	)
@@ -213,36 +323,34 @@ func insertCatalogCASBlob(ctx context.Context, tx *sql.Tx, artifact catalog.Imag
 	return nil
 }
 
-func insertPublishedImageVersion(ctx context.Context, tx *sql.Tx, input catalog.CompletePublicationInput) error {
-	image := input.Image
+func insertPublishedImageVariant(ctx context.Context, tx *sql.Tx, input catalog.CompletePublicationInput) error {
+	variant := input.Variant
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO image_versions (
-			id, name, version, architecture, simplestreams_architecture, variant,
-			os, release, release_title, description, image_type, simplestreams_serial,
-			simplestreams_product_key, incus_fingerprint, published_at, created_at, updated_at
+		INSERT INTO image_variants (
+			id, release_version_id, os, os_release, architecture, simplestreams_architecture,
+			variant, description, image_type, simplestreams_serial, simplestreams_product_key,
+			incus_fingerprint, published_at, created_at, updated_at
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
-		image.ID,
-		image.Identity.Name,
-		image.Identity.Version,
-		image.Identity.Architecture,
-		image.SimplestreamsArchitecture,
-		image.Identity.Variant,
-		sqlNullableString(image.OS),
-		sqlNullableString(image.Release),
-		sqlNullableString(image.ReleaseTitle),
-		sqlNullableString(image.Description),
-		image.ImageType,
-		image.SimplestreamsSerial,
-		image.SimplestreamsProductKey,
-		image.IncusFingerprint,
+		variant.ID,
+		variant.ReleaseVersionID,
+		variant.Identity.OS,
+		sqlNullableString(variant.OSRelease),
+		variant.Identity.Architecture,
+		variant.SimplestreamsArchitecture,
+		variant.Identity.Variant,
+		sqlNullableString(variant.Description),
+		variant.ImageType,
+		variant.SimplestreamsSerial,
+		variant.SimplestreamsProductKey,
+		variant.IncusFingerprint,
 		formatTimestamp(input.CompletedAt),
 		formatTimestamp(input.CompletedAt),
 		formatTimestamp(input.CompletedAt),
 	)
 	if err != nil {
-		return fmt.Errorf("%w: insert image version: %w", catalog.ErrConflict, err)
+		return fmt.Errorf("%w: insert image variant: %w", catalog.ErrConflict, err)
 	}
 
 	return nil
@@ -251,18 +359,18 @@ func insertPublishedImageVersion(ctx context.Context, tx *sql.Tx, input catalog.
 func insertImageArtifacts(
 	ctx context.Context,
 	tx *sql.Tx,
-	imageID catalog.ImageID,
+	variantID catalog.ImageVariantID,
 	artifacts []catalog.ImageArtifact,
 ) error {
 	for _, artifact := range artifacts {
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO image_artifacts (
-				image_version_id, artifact_type, blob_algorithm, blob_digest, source_sha256,
+			INSERT INTO image_variant_artifacts (
+				image_variant_id, artifact_type, blob_algorithm, blob_digest, source_sha256,
 				simplestreams_item_name, simplestreams_ftype
 			)
 			VALUES (?, ?, ?, ?, ?, ?, ?)
 		`,
-			imageID,
+			variantID,
 			artifact.Type,
 			cas.AlgorithmSHA256,
 			artifact.BlobDigest.String(),
@@ -282,7 +390,7 @@ func markJobPublished(
 	ctx context.Context,
 	tx *sql.Tx,
 	jobID catalog.JobID,
-	imageID catalog.ImageID,
+	variantID catalog.ImageVariantID,
 	completedAt time.Time,
 ) error {
 	result, err := tx.ExecContext(ctx, `
@@ -290,14 +398,14 @@ func markJobPublished(
 		SET
 			state = ?,
 			progress_percent = 100,
-			image_version_id = ?,
+			image_variant_id = ?,
 			failure_message = NULL,
 			updated_at = ?,
 			finished_at = ?
 		WHERE id = ?
 	`,
 		catalog.JobPublished,
-		imageID,
+		variantID,
 		formatTimestamp(completedAt),
 		formatTimestamp(completedAt),
 		jobID,
@@ -309,17 +417,16 @@ func markJobPublished(
 	return requireAffected(result, "publication job")
 }
 
-func samePublishedContent(existing catalog.ImageVersion, input catalog.CompletePublicationInput) bool {
-	return samePublishedImageMetadata(existing, input.Image) &&
+func samePublishedContent(existing catalog.ImageVariant, input catalog.CompletePublicationInput) bool {
+	return samePublishedVariantMetadata(existing, input.Variant) &&
 		samePublishedArtifactMetadata(existing.Artifacts, input.Artifacts)
 }
 
-func samePublishedImageMetadata(existing catalog.ImageVersion, requested catalog.ImageVersion) bool {
-	return existing.Identity == requested.Identity &&
+func samePublishedVariantMetadata(existing catalog.ImageVariant, requested catalog.ImageVariant) bool {
+	return existing.ReleaseVersionID == requested.ReleaseVersionID &&
+		existing.Identity == requested.Identity &&
 		existing.SimplestreamsArchitecture == requested.SimplestreamsArchitecture &&
-		existing.OS == requested.OS &&
-		existing.Release == requested.Release &&
-		existing.ReleaseTitle == requested.ReleaseTitle &&
+		existing.OSRelease == requested.OSRelease &&
 		existing.Description == requested.Description &&
 		existing.ImageType == requested.ImageType &&
 		existing.SimplestreamsSerial == requested.SimplestreamsSerial &&

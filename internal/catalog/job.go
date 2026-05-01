@@ -61,8 +61,8 @@ type PublicationJob struct {
 	// ProgressPercent is caller-facing progress from 0 through 100.
 	ProgressPercent int
 
-	// Identity is the image identity being published.
-	Identity Identity
+	// Identity is the image variant identity being published.
+	Identity VariantIdentity
 
 	// StagingPath is the service-owned staging directory or file path for this job.
 	StagingPath string
@@ -70,8 +70,8 @@ type PublicationJob struct {
 	// PublishMetadataJSON is the original structured publish metadata.
 	PublishMetadataJSON string
 
-	// ImageID is set after the job publishes an image version.
-	ImageID ImageID
+	// ImageVariantID is set after the job publishes an image variant.
+	ImageVariantID ImageVariantID
 
 	// FailureMessage explains why a failed job stopped.
 	FailureMessage string
@@ -97,8 +97,8 @@ type CreatePublicationJobInput struct {
 	// ID identifies the new job.
 	ID JobID
 
-	// Identity is the image identity being published.
-	Identity Identity
+	// Identity is the image variant identity being published.
+	Identity VariantIdentity
 
 	// StagingPath is the service-owned staging path for this job.
 	StagingPath string

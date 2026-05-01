@@ -18,19 +18,19 @@ func TestCatalogRepositoryIntegration(t *testing.T) {
 		NewRepository: func(t *testing.T) catalog.Repository {
 			return openTestStore(t)
 		},
-		AliasTarget: func(t *testing.T, repo catalog.Repository, alias string) catalog.ImageID {
+		AliasTarget: func(t *testing.T, repo catalog.Repository, alias string) catalog.ReleaseVersionID {
 			t.Helper()
 
 			store := repo.(*Store)
-			var imageID string
+			var releaseVersionID string
 			err := store.db.QueryRowContext(context.Background(), `
-				SELECT image_version_id
+				SELECT release_version_id
 				FROM aliases
 				WHERE alias = ?
-			`, alias).Scan(&imageID)
+			`, alias).Scan(&releaseVersionID)
 			require.NoError(t, err)
 
-			return catalog.ImageID(imageID)
+			return catalog.ReleaseVersionID(releaseVersionID)
 		},
 		AliasMovementCount: func(t *testing.T, repo catalog.Repository) int {
 			t.Helper()
@@ -42,15 +42,26 @@ func TestCatalogRepositoryIntegration(t *testing.T) {
 
 			return count
 		},
-		TombstoneImage: func(t *testing.T, repo catalog.Repository, imageID catalog.ImageID) {
+		TombstoneVariant: func(t *testing.T, repo catalog.Repository, variantID catalog.ImageVariantID) {
 			t.Helper()
 
 			store := repo.(*Store)
 			_, err := store.db.ExecContext(context.Background(), `
-				UPDATE image_versions
+				UPDATE image_variants
 				SET tombstoned_at = ?, tombstone_reason = ?
 				WHERE id = ?
-			`, formatTimestamp(testSQLiteIntegrationTime()), "test tombstone", imageID)
+			`, formatTimestamp(testSQLiteIntegrationTime()), "test tombstone", variantID)
+			require.NoError(t, err)
+		},
+		TombstoneReleaseVersion: func(t *testing.T, repo catalog.Repository, versionID catalog.ReleaseVersionID) {
+			t.Helper()
+
+			store := repo.(*Store)
+			_, err := store.db.ExecContext(context.Background(), `
+				UPDATE release_versions
+				SET tombstoned_at = ?, tombstone_reason = ?
+				WHERE id = ?
+			`, formatTimestamp(testSQLiteIntegrationTime()), "test tombstone", versionID)
 			require.NoError(t, err)
 		},
 	})

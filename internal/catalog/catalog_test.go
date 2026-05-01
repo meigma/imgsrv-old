@@ -87,12 +87,16 @@ func TestCompletePublicationInputValidateRequiresSplitVMArtifactSet(t *testing.T
 	require.NoError(t, err)
 
 	input := CompletePublicationInput{
-		JobID: "job_01",
-		Image: ImageVersion{
-			ID: "img_01",
-			Identity: Identity{
-				Name:         "ubuntu",
+		JobID:          "job_01",
+		Release:        Release{ID: "rel_ubuntu", Name: "ubuntu"},
+		ReleaseVersion: ReleaseVersion{ID: "rv_ubuntu_1", ReleaseID: "rel_ubuntu", Version: "1"},
+		Variant: ImageVariant{
+			ID:               "img_01",
+			ReleaseVersionID: "rv_ubuntu_1",
+			Identity: VariantIdentity{
+				ReleaseName:  "ubuntu",
 				Version:      "1",
+				OS:           "linux",
 				Architecture: "x86_64",
 				Variant:      "default",
 			},
@@ -143,12 +147,21 @@ func testCompletePublicationInput(t *testing.T) CompletePublicationInput {
 	require.NoError(t, err)
 	rootPath, err := CASPathForDigest(rootDigest)
 	require.NoError(t, err)
-	identity := Identity{Name: "ubuntu", Version: "1", Architecture: "x86_64", Variant: "default"}
+	identity := VariantIdentity{
+		ReleaseName:  "ubuntu",
+		Version:      "1",
+		OS:           "linux",
+		Architecture: "x86_64",
+		Variant:      "default",
+	}
 
 	return CompletePublicationInput{
-		JobID: "job_01",
-		Image: ImageVersion{
+		JobID:          "job_01",
+		Release:        Release{ID: "rel_ubuntu", Name: "ubuntu"},
+		ReleaseVersion: ReleaseVersion{ID: "rv_ubuntu_1", ReleaseID: "rel_ubuntu", Version: "1"},
+		Variant: ImageVariant{
 			ID:                        "img_01",
+			ReleaseVersionID:          "rv_ubuntu_1",
 			Identity:                  identity,
 			SimplestreamsArchitecture: "amd64",
 			ImageType:                 ImageTypeVirtualMachine,

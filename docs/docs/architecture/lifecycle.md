@@ -75,10 +75,12 @@ The architecture-level boundary is:
 - administrative mutation is explicit and authenticated
 - delete follows the catalog tombstone model
 
-Delete hides an image version from the read projection and may remove image
-content from CAS for storage management, but the catalog record remains
-tombstoned. The immutable image identity remains reserved and cannot be deleted
-and then recreated with different content.
+Delete hides a release version or image variant from the read projection and may
+remove image content from CAS for storage management, but the catalog record
+remains tombstoned. Tombstoning a release version hides all of its concrete
+variants; tombstoning a variant hides only that `(os, architecture, variant)`
+artifact set. Immutable identities remain reserved and cannot be deleted and
+then recreated with different content.
 
 Manual repair is not part of the v1 architecture unless implementation evidence
 shows it is required. If repair is added later, it must not bypass catalog and
@@ -88,9 +90,10 @@ CAS invariants.
 
 V1 has no automatic retention policy.
 
-Image versions accumulate until an authenticated delete tombstones the catalog
-record and removes image content when safe. The lifecycle architecture does not
-define a separate retention model from the catalog and storage architecture.
+Release versions and image variants accumulate until an authenticated delete
+tombstones the catalog record and removes image content when safe. The lifecycle
+architecture does not define a separate retention model from the catalog and
+storage architecture.
 
 ## Planned Evolution
 

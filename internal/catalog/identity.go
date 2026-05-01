@@ -5,19 +5,55 @@ import (
 	"strings"
 )
 
-// ImageID identifies a durable image version.
-type ImageID string
+// ReleaseID identifies a durable release line.
+type ReleaseID string
+
+// ReleaseVersionID identifies an immutable logical release version.
+type ReleaseVersionID string
+
+// ImageVariantID identifies a concrete published image variant.
+type ImageVariantID string
 
 // JobID identifies a publication job.
 type JobID string
 
-// Identity uniquely identifies an immutable image version.
-type Identity struct {
-	// Name is the publisher-facing image name.
+// Release describes a long-lived image line.
+type Release struct {
+	// ID identifies the release line.
+	ID ReleaseID
+
+	// Name is the publisher-facing release name.
 	Name string
 
-	// Version is the publisher-facing image version.
+	// Title is an optional display title for the release line.
+	Title string
+
+	// Description is an optional description for the release line.
+	Description string
+}
+
+// ReleaseVersion describes an immutable logical release version.
+type ReleaseVersion struct {
+	// ID identifies the release version.
+	ID ReleaseVersionID
+
+	// ReleaseID identifies the owning release line.
+	ReleaseID ReleaseID
+
+	// Version is the publisher-facing version string.
 	Version string
+}
+
+// VariantIdentity uniquely identifies one concrete release version variant.
+type VariantIdentity struct {
+	// ReleaseName is the publisher-facing release name.
+	ReleaseName string
+
+	// Version is the publisher-facing release version.
+	Version string
+
+	// OS is the publisher-facing operating system dimension.
+	OS string
 
 	// Architecture is the publisher-facing architecture value.
 	Architecture string
@@ -26,13 +62,43 @@ type Identity struct {
 	Variant string
 }
 
-// Validate verifies that the identity contains every immutable identity field.
-func (identity Identity) Validate() error {
-	if strings.TrimSpace(identity.Name) == "" {
-		return fmt.Errorf("%w: name is required", ErrInvalid)
+// Validate verifies that the release contains its durable identity fields.
+func (release Release) Validate() error {
+	if err := release.ID.Validate(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(release.Name) == "" {
+		return fmt.Errorf("%w: release name is required", ErrInvalid)
+	}
+
+	return nil
+}
+
+// Validate verifies that the release version contains its durable identity fields.
+func (version ReleaseVersion) Validate() error {
+	if err := version.ID.Validate(); err != nil {
+		return err
+	}
+	if err := version.ReleaseID.Validate(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(version.Version) == "" {
+		return fmt.Errorf("%w: version is required", ErrInvalid)
+	}
+
+	return nil
+}
+
+// Validate verifies that the identity contains every immutable variant identity field.
+func (identity VariantIdentity) Validate() error {
+	if strings.TrimSpace(identity.ReleaseName) == "" {
+		return fmt.Errorf("%w: release name is required", ErrInvalid)
 	}
 	if strings.TrimSpace(identity.Version) == "" {
 		return fmt.Errorf("%w: version is required", ErrInvalid)
+	}
+	if strings.TrimSpace(identity.OS) == "" {
+		return fmt.Errorf("%w: os is required", ErrInvalid)
 	}
 	if strings.TrimSpace(identity.Architecture) == "" {
 		return fmt.Errorf("%w: architecture is required", ErrInvalid)
@@ -44,15 +110,33 @@ func (identity Identity) Validate() error {
 	return nil
 }
 
-// VersionAlias returns the required immutable alias for this identity.
-func (identity Identity) VersionAlias() string {
-	return identity.Name + "/" + identity.Version
+// VersionAlias returns the required immutable release-version alias for this identity.
+func (identity VariantIdentity) VersionAlias() string {
+	return identity.Version
 }
 
-// Validate verifies that the image ID is present.
-func (id ImageID) Validate() error {
+// Validate verifies that the release ID is present.
+func (id ReleaseID) Validate() error {
 	if strings.TrimSpace(string(id)) == "" {
-		return fmt.Errorf("%w: image id is required", ErrInvalid)
+		return fmt.Errorf("%w: release id is required", ErrInvalid)
+	}
+
+	return nil
+}
+
+// Validate verifies that the release version ID is present.
+func (id ReleaseVersionID) Validate() error {
+	if strings.TrimSpace(string(id)) == "" {
+		return fmt.Errorf("%w: release version id is required", ErrInvalid)
+	}
+
+	return nil
+}
+
+// Validate verifies that the image variant ID is present.
+func (id ImageVariantID) Validate() error {
+	if strings.TrimSpace(string(id)) == "" {
+		return fmt.Errorf("%w: image variant id is required", ErrInvalid)
 	}
 
 	return nil

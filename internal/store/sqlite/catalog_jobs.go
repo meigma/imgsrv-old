@@ -10,8 +10,8 @@ import (
 )
 
 const publicationJobColumns = `
-	id, state, progress_percent, name, version, architecture, variant, staging_path,
-	publish_metadata_json, image_version_id, failure_message, created_at, updated_at,
+	id, state, progress_percent, release_name, version, os, architecture, variant, staging_path,
+	publish_metadata_json, image_variant_id, failure_message, created_at, updated_at,
 	started_at, finished_at
 `
 
@@ -29,26 +29,28 @@ func (store *Store) CreatePublicationJob(
 		return catalog.PublicationJob{}, err
 	}
 	if active {
-		return catalog.PublicationJob{}, fmt.Errorf("%w: %s/%s/%s/%s",
+		return catalog.PublicationJob{}, fmt.Errorf("%w: %s/%s/%s/%s/%s",
 			catalog.ErrActivePublication,
-			input.Identity.Name,
+			input.Identity.ReleaseName,
 			input.Identity.Version,
+			input.Identity.OS,
 			input.Identity.Architecture,
 			input.Identity.Variant,
 		)
 	}
 
 	_, err = store.db.ExecContext(ctx, `
-		INSERT INTO publication_jobs (
-			id, state, progress_percent, name, version, architecture, variant, staging_path,
-			publish_metadata_json, created_at, updated_at
-		)
-		VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
-	`,
+			INSERT INTO publication_jobs (
+				id, state, progress_percent, release_name, version, os, architecture, variant, staging_path,
+				publish_metadata_json, created_at, updated_at
+			)
+			VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`,
 		input.ID,
 		catalog.JobReceived,
-		input.Identity.Name,
+		input.Identity.ReleaseName,
 		input.Identity.Version,
+		input.Identity.OS,
 		input.Identity.Architecture,
 		input.Identity.Variant,
 		input.StagingPath,
@@ -288,7 +290,7 @@ func requireArtifactRecorded(ctx context.Context, store *Store, result sql.Resul
 
 func scanPublicationJob(scanner rowScanner) (catalog.PublicationJob, error) {
 	var job catalog.PublicationJob
-	var imageID sql.NullString
+	var variantID sql.NullString
 	var failureMessage sql.NullString
 	var createdAt string
 	var updatedAt string
@@ -299,13 +301,14 @@ func scanPublicationJob(scanner rowScanner) (catalog.PublicationJob, error) {
 		&job.ID,
 		&job.State,
 		&job.ProgressPercent,
-		&job.Identity.Name,
+		&job.Identity.ReleaseName,
 		&job.Identity.Version,
+		&job.Identity.OS,
 		&job.Identity.Architecture,
 		&job.Identity.Variant,
 		&job.StagingPath,
 		&job.PublishMetadataJSON,
-		&imageID,
+		&variantID,
 		&failureMessage,
 		&createdAt,
 		&updatedAt,
@@ -316,7 +319,7 @@ func scanPublicationJob(scanner rowScanner) (catalog.PublicationJob, error) {
 		return catalog.PublicationJob{}, err
 	}
 
-	job.ImageID = catalog.ImageID(emptyWhenNull(imageID))
+	job.ImageVariantID = catalog.ImageVariantID(emptyWhenNull(variantID))
 	job.FailureMessage = emptyWhenNull(failureMessage)
 	job.CreatedAt, err = parseTimestamp(createdAt)
 	if err != nil {
@@ -383,20 +386,22 @@ func listJobArtifacts(ctx context.Context, q queryer, id catalog.JobID) ([]catal
 	return artifacts, nil
 }
 
-func activePublicationExists(ctx context.Context, q queryer, identity catalog.Identity) (bool, error) {
+func activePublicationExists(ctx context.Context, q queryer, identity catalog.VariantIdentity) (bool, error) {
 	var count int
 	err := q.QueryRowContext(ctx, `
 		SELECT COUNT(*)
 		FROM publication_jobs
 		WHERE
-			name = ?
-			AND version = ?
-			AND architecture = ?
-			AND variant = ?
-			AND state IN ('received', 'validating', 'packaging', 'publishing')
-	`,
-		identity.Name,
+				release_name = ?
+				AND version = ?
+				AND os = ?
+				AND architecture = ?
+				AND variant = ?
+				AND state IN ('received', 'validating', 'packaging', 'publishing')
+		`,
+		identity.ReleaseName,
 		identity.Version,
+		identity.OS,
 		identity.Architecture,
 		identity.Variant,
 	).Scan(&count)

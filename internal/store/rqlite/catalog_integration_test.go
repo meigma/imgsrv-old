@@ -22,21 +22,21 @@ func TestCatalogRepositoryIntegration(t *testing.T) {
 		NewRepository: func(t *testing.T) catalog.Repository {
 			return openTestRqliteStore(t)
 		},
-		AliasTarget: func(t *testing.T, repo catalog.Repository, alias string) catalog.ImageID {
+		AliasTarget: func(t *testing.T, repo catalog.Repository, alias string) catalog.ReleaseVersionID {
 			t.Helper()
 
 			store := repo.(*Store)
 			rows, err := store.client.query(context.Background(), `
-				SELECT image_version_id
+				SELECT release_version_id
 				FROM aliases
 				WHERE alias = ?
 			`, alias)
 			require.NoError(t, err)
 			require.Len(t, rows, 1)
-			imageID, err := imageIDValue(rows[0], "image_version_id")
+			releaseVersionID, err := releaseVersionIDValue(rows[0], "release_version_id")
 			require.NoError(t, err)
 
-			return imageID
+			return releaseVersionID
 		},
 		AliasMovementCount: func(t *testing.T, repo catalog.Repository) int {
 			t.Helper()
@@ -50,15 +50,26 @@ func TestCatalogRepositoryIntegration(t *testing.T) {
 
 			return count
 		},
-		TombstoneImage: func(t *testing.T, repo catalog.Repository, imageID catalog.ImageID) {
+		TombstoneVariant: func(t *testing.T, repo catalog.Repository, variantID catalog.ImageVariantID) {
 			t.Helper()
 
 			store := repo.(*Store)
 			_, err := store.client.execute(context.Background(), false, []statement{sqlStatement(`
-				UPDATE image_versions
+				UPDATE image_variants
 				SET tombstoned_at = ?, tombstone_reason = ?
 				WHERE id = ?
-			`, formatTimestamp(testRqliteIntegrationTime()), "test tombstone", imageID)})
+			`, formatTimestamp(testRqliteIntegrationTime()), "test tombstone", variantID)})
+			require.NoError(t, err)
+		},
+		TombstoneReleaseVersion: func(t *testing.T, repo catalog.Repository, versionID catalog.ReleaseVersionID) {
+			t.Helper()
+
+			store := repo.(*Store)
+			_, err := store.client.execute(context.Background(), false, []statement{sqlStatement(`
+				UPDATE release_versions
+				SET tombstoned_at = ?, tombstone_reason = ?
+				WHERE id = ?
+			`, formatTimestamp(testRqliteIntegrationTime()), "test tombstone", versionID)})
 			require.NoError(t, err)
 		},
 	})
@@ -117,23 +128,28 @@ func TestOpenAllowsConcurrentMigrationBootstrap(t *testing.T) {
 func TestCompletePublicationBatchDoesNotPublishTerminalJob(t *testing.T) {
 	ctx := context.Background()
 	store := openTestRqliteStore(t)
-	identity := catalog.Identity{
-		Name:         "ubuntu-base",
+	identity := catalog.VariantIdentity{
+		ReleaseName:  "ubuntu-base",
 		Version:      "2026.04.30-terminal",
+		OS:           "ubuntu",
 		Architecture: "x86_64",
 		Variant:      "default",
 	}
 	input := testRqliteCompletePublicationInput("job_terminal_race", "img_terminal_race", identity)
 	insertRqlitePublicationJob(t, store, input.JobID, identity, catalog.JobFailed)
 
-	_, err := store.client.execute(ctx, true, []statement{
-		insertPublishedImageVersionStatement(input),
-		markJobPublishedStatement(input.JobID, input.Image.ID, input.Image.Identity, input.CompletedAt),
-	})
+	identityStatements, err := store.releaseIdentityStatements(ctx, input)
+	require.NoError(t, err)
+	statements := append(identityStatements, insertPublishedImageVariantStatement(input))
+	statements = append(
+		statements,
+		markJobPublishedStatement(input.JobID, input.Variant.ID, input.Variant.Identity, input.CompletedAt),
+	)
+	_, err = store.client.execute(ctx, true, statements)
 
 	require.Error(t, err)
 	require.ErrorIs(t, mapRqliteConflict(err, "complete publication"), catalog.ErrConflict)
-	_, err = store.GetImageVersion(ctx, input.Image.ID)
+	_, err = store.GetImageVariant(ctx, input.Variant.ID)
 	require.Error(t, err)
 	require.ErrorIs(t, err, catalog.ErrNotFound)
 	job, err := store.GetPublicationJob(ctx, input.JobID)
@@ -144,23 +160,25 @@ func TestCompletePublicationBatchDoesNotPublishTerminalJob(t *testing.T) {
 func TestAliasMovementDerivesSourceInsideBatch(t *testing.T) {
 	ctx := context.Background()
 	store := openTestRqliteStore(t)
-	insertRqliteImageVersion(t, store, "img_alias_old", "2026.04.30-old")
-	insertRqliteImageVersion(t, store, "img_alias_mid", "2026.04.30-mid")
-	insertRqliteImageVersion(t, store, "img_alias_target", "2026.04.30-target")
-	insertRqlitePublicationJob(t, store, "job_alias_move", catalog.Identity{
-		Name:         "ubuntu-base",
+	oldInput := insertRqliteImageVariant(t, store, "img_alias_old", "2026.04.30-old")
+	midInput := insertRqliteImageVariant(t, store, "img_alias_mid", "2026.04.30-mid")
+	targetInput := insertRqliteImageVariant(t, store, "img_alias_target", "2026.04.30-target")
+	insertRqlitePublicationJob(t, store, "job_alias_move", catalog.VariantIdentity{
+		ReleaseName:  "ubuntu-base",
 		Version:      "2026.04.30-alias-job",
+		OS:           "ubuntu",
 		Architecture: "x86_64",
 		Variant:      "default",
 	}, catalog.JobPublishing)
-	insertRqliteAlias(t, store, "ubuntu-base/stable", catalog.AliasMutable, "img_alias_old")
+	insertRqliteAlias(t, store, "stable", catalog.AliasMutable, oldInput.Release, oldInput.ReleaseVersion.ID)
 
 	statements, err := store.aliasAssignmentStatement(
 		ctx,
-		"img_alias_target",
+		targetInput.Release,
+		targetInput.ReleaseVersion.ID,
 		"job_alias_move",
 		catalog.AliasAssignment{
-			Name:       "ubuntu-base/stable",
+			Name:       "stable",
 			Type:       catalog.AliasMutable,
 			MovementID: "move_alias_stale_source",
 		},
@@ -169,18 +187,18 @@ func TestAliasMovementDerivesSourceInsideBatch(t *testing.T) {
 	require.NoError(t, err)
 	_, err = store.client.execute(ctx, false, []statement{sqlStatement(`
 		UPDATE aliases
-		SET image_version_id = ?, updated_at = ?
+		SET release_version_id = ?, updated_at = ?
 		WHERE alias = ?
-	`, "img_alias_mid", formatTimestamp(testRqliteIntegrationTime().Add(30*time.Second)), "ubuntu-base/stable")})
+	`, midInput.ReleaseVersion.ID, formatTimestamp(testRqliteIntegrationTime().Add(30*time.Second)), "stable")})
 	require.NoError(t, err)
 
 	_, err = store.client.execute(ctx, true, statements)
 
 	require.NoError(t, err)
-	assert.Equal(t, catalog.ImageID("img_alias_target"), rqliteAliasTarget(t, store, "ubuntu-base/stable"))
-	fromImageID := rqliteAliasMovementSource(t, store, "move_alias_stale_source")
-	require.NotNil(t, fromImageID)
-	assert.Equal(t, catalog.ImageID("img_alias_mid"), *fromImageID)
+	assert.Equal(t, targetInput.ReleaseVersion.ID, rqliteAliasTarget(t, store, "stable"))
+	fromVersionID := rqliteAliasMovementSource(t, store, "move_alias_stale_source")
+	require.NotNil(t, fromVersionID)
+	assert.Equal(t, midInput.ReleaseVersion.ID, *fromVersionID)
 }
 
 func openTestRqliteStore(t *testing.T) *Store {
@@ -254,63 +272,86 @@ func testRqliteIntegrationTime() time.Time {
 
 func testRqliteCompletePublicationInput(
 	jobID catalog.JobID,
-	imageID catalog.ImageID,
-	identity catalog.Identity,
+	variantID catalog.ImageVariantID,
+	identity catalog.VariantIdentity,
 ) catalog.CompletePublicationInput {
+	release := catalog.Release{
+		ID:          "rel_ubuntu_base",
+		Name:        "ubuntu-base",
+		Title:       "Ubuntu Base",
+		Description: "Ubuntu base VM release line",
+	}
+	releaseVersion := catalog.ReleaseVersion{
+		ID:        catalog.ReleaseVersionID("rv_" + string(variantID)),
+		ReleaseID: release.ID,
+		Version:   identity.Version,
+	}
+
 	return catalog.CompletePublicationInput{
-		JobID: jobID,
-		Image: catalog.ImageVersion{
-			ID:                        imageID,
+		JobID:          jobID,
+		Release:        release,
+		ReleaseVersion: releaseVersion,
+		Variant: catalog.ImageVariant{
+			ID:                        variantID,
+			ReleaseVersionID:          releaseVersion.ID,
 			Identity:                  identity,
 			SimplestreamsArchitecture: "amd64",
-			OS:                        "Ubuntu",
-			Release:                   "noble",
-			ReleaseTitle:              "Noble",
+			OSRelease:                 "noble",
 			Description:               "Ubuntu Noble base VM image",
 			ImageType:                 catalog.ImageTypeVirtualMachine,
 			SimplestreamsSerial:       "20260430_1",
 			SimplestreamsProductKey:   "imgsrv:ubuntu-base:" + identity.Version + ":amd64:default",
-			IncusFingerprint:          "fingerprint-" + string(imageID),
+			IncusFingerprint:          "fingerprint-" + string(variantID),
 		},
 		CompletedAt: testRqliteIntegrationTime(),
 	}
 }
 
-func insertRqliteImageVersion(t *testing.T, store *Store, imageID catalog.ImageID, version string) {
+func insertRqliteImageVariant(
+	t *testing.T,
+	store *Store,
+	variantID catalog.ImageVariantID,
+	version string,
+) catalog.CompletePublicationInput {
 	t.Helper()
 
-	input := testRqliteCompletePublicationInput("", imageID, catalog.Identity{
-		Name:         "ubuntu-base",
+	input := testRqliteCompletePublicationInput("", variantID, catalog.VariantIdentity{
+		ReleaseName:  "ubuntu-base",
 		Version:      version,
+		OS:           "ubuntu",
 		Architecture: "x86_64",
 		Variant:      "default",
 	})
-	_, err := store.client.execute(context.Background(), false, []statement{
-		insertPublishedImageVersionStatement(input),
-	})
+	statements, err := store.releaseIdentityStatements(context.Background(), input)
 	require.NoError(t, err)
+	statements = append(statements, insertPublishedImageVariantStatement(input))
+	_, err = store.client.execute(context.Background(), true, statements)
+	require.NoError(t, err)
+
+	return input
 }
 
 func insertRqlitePublicationJob(
 	t *testing.T,
 	store *Store,
 	jobID catalog.JobID,
-	identity catalog.Identity,
+	identity catalog.VariantIdentity,
 	state catalog.JobState,
 ) {
 	t.Helper()
 
 	_, err := store.client.execute(context.Background(), false, []statement{sqlStatement(`
 		INSERT INTO publication_jobs (
-			id, state, progress_percent, name, version, architecture, variant, staging_path,
+			id, state, progress_percent, release_name, version, os, architecture, variant, staging_path,
 			publish_metadata_json, created_at, updated_at
 		)
-		VALUES (?, ?, 0, ?, ?, ?, ?, ?, '{}', ?, ?)
+		VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, '{}', ?, ?)
 	`,
 		jobID,
 		state,
-		identity.Name,
+		identity.ReleaseName,
 		identity.Version,
+		identity.OS,
 		identity.Architecture,
 		identity.Variant,
 		"staging/jobs/"+string(jobID),
@@ -325,55 +366,58 @@ func insertRqliteAlias(
 	store *Store,
 	alias string,
 	aliasType catalog.AliasType,
-	imageID catalog.ImageID,
+	release catalog.Release,
+	releaseVersionID catalog.ReleaseVersionID,
 ) {
 	t.Helper()
 
 	_, err := store.client.execute(context.Background(), false, []statement{sqlStatement(`
-		INSERT INTO aliases (alias, alias_type, image_version_id, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?)
+		INSERT INTO aliases (id, release_id, alias, alias_type, release_version_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 	`,
+		aliasID(release.ID, alias),
+		release.ID,
 		alias,
 		aliasType,
-		imageID,
+		releaseVersionID,
 		formatTimestamp(testRqliteIntegrationTime()),
 		formatTimestamp(testRqliteIntegrationTime()),
 	)})
 	require.NoError(t, err)
 }
 
-func rqliteAliasTarget(t *testing.T, store *Store, alias string) catalog.ImageID {
+func rqliteAliasTarget(t *testing.T, store *Store, alias string) catalog.ReleaseVersionID {
 	t.Helper()
 
 	rows, err := store.client.query(context.Background(), `
-		SELECT image_version_id
+		SELECT release_version_id
 		FROM aliases
 		WHERE alias = ?
 	`, alias)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	imageID, err := imageIDValue(rows[0], "image_version_id")
+	versionID, err := releaseVersionIDValue(rows[0], "release_version_id")
 	require.NoError(t, err)
 
-	return imageID
+	return versionID
 }
 
-func rqliteAliasMovementSource(t *testing.T, store *Store, movementID string) *catalog.ImageID {
+func rqliteAliasMovementSource(t *testing.T, store *Store, movementID string) *catalog.ReleaseVersionID {
 	t.Helper()
 
 	rows, err := store.client.query(context.Background(), `
-		SELECT from_image_version_id
+		SELECT from_release_version_id
 		FROM alias_movements
 		WHERE id = ?
 	`, movementID)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	value, err := optionalStringValue(rows[0], "from_image_version_id")
+	value, err := optionalStringValue(rows[0], "from_release_version_id")
 	require.NoError(t, err)
 	if value == "" {
 		return nil
 	}
-	imageID := catalog.ImageID(value)
+	versionID := catalog.ReleaseVersionID(value)
 
-	return &imageID
+	return &versionID
 }

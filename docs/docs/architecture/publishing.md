@@ -6,10 +6,10 @@ description: The write-side architecture for accepting, validating, and publishi
 # Publishing Architecture
 
 The publishing side of `imgsvr` accepts authenticated Incus image uploads and
-turns them into immutable published image versions. Publishing is intentionally
-narrow: the service accepts Incus image inputs, records durable publication
-state, stores image artifacts, and exposes only published records through the
-read projection.
+turns them into immutable release versions and concrete image variants.
+Publishing is intentionally narrow: the service accepts Incus image inputs,
+records durable publication state, stores image artifacts, and exposes only
+published records through the read projection.
 
 The write API is separate from the simplestreams read interface. Publishers use
 `/api/...`; Incus clients consume `/streams/v1/...` and `/cas/...`.
@@ -29,8 +29,9 @@ and generated simplestreams metadata.
 
 Required identity fields are:
 
-- `name`
+- `release_name`
 - `version`
+- `os`
 - `architecture`
 - `variant`
 
@@ -65,7 +66,7 @@ The initial write API is:
 
 ```text
 POST /api/images
-GET  /api/images/{image_id}
+GET  /api/images/{image_variant_id}
 GET  /api/jobs/{job_id}
 ```
 
@@ -74,9 +75,9 @@ GET  /api/jobs/{job_id}
 It does not hold the request open while validation, hashing, fingerprint
 calculation, CAS promotion, and catalog publication run.
 
-`GET /api/images/{image_id}` returns the logical image record, alias state,
-artifact URLs, digests, the Incus fingerprint, and the latest publication job
-state.
+`GET /api/images/{image_variant_id}` returns the concrete image variant, release
+version alias state, artifact URLs, digests, the Incus fingerprint, and the
+latest publication job state.
 
 `GET /api/jobs/{job_id}` returns publication progress and failure details.
 
@@ -106,8 +107,10 @@ The publication flow is:
 2. Write uploaded files under a staging path.
 3. Compute artifact digests and the Incus image fingerprint.
 4. Store finalized blobs in CAS.
-5. Create or update image and job records in one SQLite transaction.
-6. Mark the image `published`.
+5. Create or find the release and release version, insert or reuse the concrete
+   image variant, apply release-version aliases, and update the job in one
+   SQLite transaction.
+6. Mark the job `published`.
 
 Only `published` records may appear in generated simplestreams responses. If any
 step fails, the previous published catalog remains intact and the job is marked
@@ -116,12 +119,14 @@ manual cleanup is appropriate.
 
 ## Idempotency And Conflicts
 
-The tuple `(name, version, architecture, variant)` identifies one immutable
-published image version.
+The tuple `(release_name, version, os, architecture, variant)` identifies one
+immutable concrete image variant. The pair `(release_name, version)` identifies
+the logical release version that can carry multiple concrete variants.
 
-Uploading the same tuple with the same content should be idempotent and return
-the existing image or job record. Uploading the same tuple with different
-content returns `409 Conflict`.
+Uploading the same concrete tuple with the same content should be idempotent and
+return the existing variant or job record. Uploading the same tuple with
+different content returns `409 Conflict`. Uploading another architecture for the
+same release version is allowed.
 
 The publisher-facing `architecture` value may use operator terms such as
 `x86_64`; `imgsvr` normalizes it when generating simplestreams output, such as
@@ -134,8 +139,10 @@ eight characters as the image date.
 ## Publish-Time Aliases
 
 Upload metadata may include aliases. The worker applies those aliases as part of
-the publish transaction, while still modeling them as mutable catalog records
-separate from the immutable image version.
+the publish transaction, while still modeling them as catalog records separate
+from concrete image variants. Aliases target release versions: version aliases
+are immutable, and mutable aliases such as `stable` can move to another release
+version.
 
 This keeps the first publisher workflow ergonomic without weakening the catalog
 model. A dedicated alias-management API can be added later if alias movement

@@ -10,8 +10,8 @@ import (
 )
 
 const publicationJobColumns = `
-	id, state, progress_percent, name, version, architecture, variant, staging_path,
-	publish_metadata_json, image_version_id, failure_message, created_at, updated_at,
+	id, state, progress_percent, release_name, version, os, architecture, variant, staging_path,
+	publish_metadata_json, image_variant_id, failure_message, created_at, updated_at,
 	started_at, finished_at
 `
 
@@ -19,13 +19,14 @@ const publicationJobSelectColumns = `
 	publication_jobs.id AS id,
 	publication_jobs.state AS state,
 	publication_jobs.progress_percent AS progress_percent,
-	publication_jobs.name AS name,
+	publication_jobs.release_name AS release_name,
 	publication_jobs.version AS version,
+	publication_jobs.os AS os,
 	publication_jobs.architecture AS architecture,
 	publication_jobs.variant AS variant,
 	publication_jobs.staging_path AS staging_path,
 	publication_jobs.publish_metadata_json AS publish_metadata_json,
-	publication_jobs.image_version_id AS image_version_id,
+	publication_jobs.image_variant_id AS image_variant_id,
 	publication_jobs.failure_message AS failure_message,
 	publication_jobs.created_at AS created_at,
 	publication_jobs.updated_at AS updated_at,
@@ -47,10 +48,11 @@ func (store *Store) CreatePublicationJob(
 		return catalog.PublicationJob{}, err
 	}
 	if active {
-		return catalog.PublicationJob{}, fmt.Errorf("%w: %s/%s/%s/%s",
+		return catalog.PublicationJob{}, fmt.Errorf("%w: %s/%s/%s/%s/%s",
 			catalog.ErrActivePublication,
-			input.Identity.Name,
+			input.Identity.ReleaseName,
 			input.Identity.Version,
+			input.Identity.OS,
 			input.Identity.Architecture,
 			input.Identity.Variant,
 		)
@@ -58,15 +60,16 @@ func (store *Store) CreatePublicationJob(
 
 	_, err = store.client.execute(ctx, false, []statement{sqlStatement(`
 		INSERT INTO publication_jobs (
-			id, state, progress_percent, name, version, architecture, variant, staging_path,
+			id, state, progress_percent, release_name, version, os, architecture, variant, staging_path,
 			publish_metadata_json, created_at, updated_at
 		)
-		VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		input.ID,
 		catalog.JobReceived,
-		input.Identity.Name,
+		input.Identity.ReleaseName,
 		input.Identity.Version,
+		input.Identity.OS,
 		input.Identity.Architecture,
 		input.Identity.Variant,
 		input.StagingPath,
@@ -80,10 +83,11 @@ func (store *Store) CreatePublicationJob(
 			input.Identity,
 		); activeCheckErr == nil &&
 			activeErr {
-			return catalog.PublicationJob{}, fmt.Errorf("%w: %s/%s/%s/%s",
+			return catalog.PublicationJob{}, fmt.Errorf("%w: %s/%s/%s/%s/%s",
 				catalog.ErrActivePublication,
-				input.Identity.Name,
+				input.Identity.ReleaseName,
 				input.Identity.Version,
+				input.Identity.OS,
 				input.Identity.Architecture,
 				input.Identity.Variant,
 			)
@@ -311,10 +315,13 @@ func scanPublicationJob(row map[string]any) (catalog.PublicationJob, error) {
 	if job.ProgressPercent, err = intValue(row, "progress_percent"); err != nil {
 		return catalog.PublicationJob{}, err
 	}
-	if job.Identity.Name, err = stringValue(row, "name"); err != nil {
+	if job.Identity.ReleaseName, err = stringValue(row, "release_name"); err != nil {
 		return catalog.PublicationJob{}, err
 	}
 	if job.Identity.Version, err = stringValue(row, "version"); err != nil {
+		return catalog.PublicationJob{}, err
+	}
+	if job.Identity.OS, err = stringValue(row, "os"); err != nil {
 		return catalog.PublicationJob{}, err
 	}
 	if job.Identity.Architecture, err = stringValue(row, "architecture"); err != nil {
@@ -329,11 +336,11 @@ func scanPublicationJob(row map[string]any) (catalog.PublicationJob, error) {
 	if job.PublishMetadataJSON, err = stringValue(row, "publish_metadata_json"); err != nil {
 		return catalog.PublicationJob{}, err
 	}
-	imageID, err := optionalStringValue(row, "image_version_id")
+	imageID, err := optionalStringValue(row, "image_variant_id")
 	if err != nil {
 		return catalog.PublicationJob{}, err
 	}
-	job.ImageID = catalog.ImageID(imageID)
+	job.ImageVariantID = catalog.ImageVariantID(imageID)
 	if job.FailureMessage, err = optionalStringValue(row, "failure_message"); err != nil {
 		return catalog.PublicationJob{}, err
 	}
@@ -414,19 +421,21 @@ func scanJobArtifact(row map[string]any) (catalog.JobArtifact, error) {
 	return artifact, nil
 }
 
-func (store *Store) activePublicationExists(ctx context.Context, identity catalog.Identity) (bool, error) {
+func (store *Store) activePublicationExists(ctx context.Context, identity catalog.VariantIdentity) (bool, error) {
 	rows, err := store.client.query(ctx, `
 		SELECT COUNT(*) AS count
 		FROM publication_jobs
 		WHERE
-			name = ?
+			release_name = ?
 			AND version = ?
+			AND os = ?
 			AND architecture = ?
 			AND variant = ?
 			AND state IN ('received', 'validating', 'packaging', 'publishing')
 	`,
-		identity.Name,
+		identity.ReleaseName,
 		identity.Version,
+		identity.OS,
 		identity.Architecture,
 		identity.Variant,
 	)
