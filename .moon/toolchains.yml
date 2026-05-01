@@ -1,6 +1,9 @@
 # Active toolchains for imgsrv.
 # The docs project uses npm. The service module uses Go.
 
+proto:
+  version: '0.56.4'
+
 javascript:
   packageManager: 'npm'
   inferTasksFromScripts: true
