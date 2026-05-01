@@ -2,8 +2,8 @@
 """Configure GitHub repository settings from a TOML manifest.
 
 Usage:
-  uv run scripts/configure_github_repo.py plan --repo OWNER/REPO
-  uv run scripts/configure_github_repo.py apply --repo OWNER/REPO
+  uv run scripts/configure_github_repo.py plan --repo meigma/imgsrv
+  uv run scripts/configure_github_repo.py apply --repo meigma/imgsrv
 """
 
 from __future__ import annotations
