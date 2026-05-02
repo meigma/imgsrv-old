@@ -107,6 +107,23 @@ func TestStartCommandRejectsInvalidCASDirBeforeStartingServer(t *testing.T) {
 	assert.NotContains(t, err.Error(), "start api server")
 }
 
+func TestStartCommandRejectsNegativeMaxUploadBytesBeforeStartingServer(t *testing.T) {
+	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand.SetArgs([]string{
+		"start",
+		"--data-dir", t.TempDir(),
+		"--listen", "127.0.0.1:-1",
+		"--max-upload-bytes", "-1",
+	})
+
+	err := rootCommand.ExecuteContext(context.Background())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "configure upload intake")
+	assert.Contains(t, err.Error(), "max upload bytes must be non-negative")
+	assert.NotContains(t, err.Error(), "start api server")
+}
+
 func TestStartCommandReadsCASBlobURLFromEnvironment(t *testing.T) {
 	t.Setenv("IMGSRV_CAS_BLOB_URL", "unknown://bucket")
 

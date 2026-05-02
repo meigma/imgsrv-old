@@ -7,10 +7,10 @@ variants, store downloadable image formats in a content-addressed store, expose
 direct download APIs, and optionally expose metadata that Incus can consume as a
 remote image source.
 
-Status: early implementation. The service entrypoint, scaffolded HTTP API,
-SQLite schema, pluggable CAS storage, and direct CAS blob serving exist;
-publishing and worker logic has not landed yet. The current product direction
-is captured in the [architecture docs](docs/docs/architecture/index.md).
+Status: early implementation. The service entrypoint, HTTP API scaffold,
+durable upload intake, SQLite schema, pluggable CAS storage, and direct CAS
+blob serving exist; publication worker logic has not landed yet. The current
+product direction is captured in the [architecture docs](docs/docs/architecture/index.md).
 
 ## Repository Layout
 
@@ -63,6 +63,14 @@ to opt into a Go CDK blob bucket. S3-compatible storage is not documented as
 supported until a driver and integration tests are added. Explicit `file://`
 blob URLs use Go CDK `fileblob` behavior and are not the hardened default local
 adapter.
+
+`POST /api/images` currently implements durable intake only. It accepts
+`multipart/form-data` with a `metadata` JSON part and a `qcow2` file part,
+stages the file under `staging/jobs/<job_id>/`, records a queued publication
+job, and returns `202 Accepted`. It does not authenticate requests yet, run a
+worker, promote bytes into CAS, or publish catalog-visible image records. Use
+`--max-upload-bytes` or `IMGSRV_MAX_UPLOAD_BYTES` to enforce an optional qcow2
+upload size cap; the default `0` leaves the app-level cap disabled.
 
 SQLite is the default catalog store. Experimental rqlite catalog storage can be
 selected with `--catalog-store rqlite --rqlite-url http://127.0.0.1:4001`; rqlite

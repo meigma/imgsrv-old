@@ -11,11 +11,13 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/meigma/imgsrv/internal/cas"
+	"github.com/meigma/imgsrv/internal/catalog"
 	"github.com/meigma/imgsrv/internal/datadir"
 	"github.com/meigma/imgsrv/internal/httpapi"
 	rqlitestore "github.com/meigma/imgsrv/internal/store/rqlite"
 	sqlitestore "github.com/meigma/imgsrv/internal/store/sqlite"
 	"github.com/meigma/imgsrv/internal/telemetry"
+	"github.com/meigma/imgsrv/internal/upload"
 )
 
 const (
@@ -50,6 +52,15 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 				return closeStoresAfter(fmt.Errorf("open cas: %w", err), store, nil)
 			}
 
+			uploadService, err := upload.NewService(upload.Options{
+				Repository:     store,
+				StagingDir:     layout.StagingDir(),
+				MaxUploadBytes: config.GetInt64("max-upload-bytes"),
+			})
+			if err != nil {
+				return closeStoresAfter(fmt.Errorf("configure upload intake: %w", err), store, casStore)
+			}
+
 			telemetryProviders, err := telemetry.New(cmd.Context(), telemetry.Config{
 				ServiceName:    "imgsrv",
 				ServiceVersion: version,
@@ -62,10 +73,11 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 			server := &http.Server{
 				Addr: config.GetString("listen"),
 				Handler: httpapi.NewHandler(httpapi.HandlerOptions{
-					Logger:    logger,
-					Telemetry: telemetryProviders,
-					ServeCAS:  config.GetBool("serve-cas"),
-					CASStore:  casStore,
+					Logger:             logger,
+					Telemetry:          telemetryProviders,
+					ServeCAS:           config.GetBool("serve-cas"),
+					CASStore:           casStore,
+					PublicationUploads: uploadService,
 				}),
 				ReadHeaderTimeout: defaultReadHeaderTimeout,
 			}
@@ -94,6 +106,7 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 	command.Flags().String("catalog-store", defaultCatalogStore, "catalog store backend: sqlite or rqlite")
 	command.Flags().String("data-dir", sqlitestore.DefaultDataDir, "directory for service state, staging, and CAS data")
 	command.Flags().String("cas-blob-url", "", "Go CDK blob URL for immutable CAS storage")
+	command.Flags().Int64("max-upload-bytes", 0, "maximum qcow2 upload size in bytes; 0 disables the app-level cap")
 	command.Flags().String("rqlite-url", "", "base URL for the rqlite catalog store")
 	command.Flags().String("rqlite-username", "", "basic auth username for the rqlite catalog store")
 	command.Flags().String("rqlite-password", "", "basic auth password for the rqlite catalog store")
@@ -113,6 +126,7 @@ func configuredCAS(config *viper.Viper, layout datadir.Layout) cas.Config {
 }
 
 type catalogStore interface {
+	catalog.Repository
 	Close() error
 }
 

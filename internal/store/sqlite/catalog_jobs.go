@@ -52,27 +52,61 @@ func (store *Store) CreatePublicationJob(
 			return err
 		}
 
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO publication_jobs (
-				job_id, release_name, version, os, architecture, variant, format, publish_metadata_json
-			)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		`,
-			input.ID,
-			input.Identity.ReleaseName,
-			input.Identity.Version,
-			input.Identity.OS,
-			input.Identity.Architecture,
-			input.Identity.Variant,
-			input.Format,
-			input.PublishMetadataJSON,
-		)
-		if err != nil {
-			return fmt.Errorf("%w: create publication job: %w", catalog.ErrConflict, err)
+		if err := insertPublicationJobDetail(ctx, tx, input); err != nil {
+			return err
 		}
 
 		var getErr error
 		job, getErr = getPublicationJob(ctx, tx, input.ID)
+
+		return getErr
+	})
+	if err != nil {
+		return catalog.PublicationJob{}, err
+	}
+
+	return job, nil
+}
+
+// CreatePublicationJobWithUpload creates a queued publication job and records its accepted upload atomically.
+func (store *Store) CreatePublicationJobWithUpload(
+	ctx context.Context,
+	input catalog.CreatePublicationJobWithUploadInput,
+) (catalog.PublicationJob, error) {
+	if err := input.Validate(); err != nil {
+		return catalog.PublicationJob{}, err
+	}
+
+	activeKey := input.Job.ActiveKey()
+	var job catalog.PublicationJob
+	err := store.withTx(ctx, func(tx *sql.Tx) error {
+		if err := insertJob(ctx, tx, catalog.Job{
+			ID:              input.Job.ID,
+			Kind:            catalog.JobKindPublication,
+			State:           catalog.JobQueued,
+			Phase:           catalog.JobPhaseReceived,
+			ProgressPercent: 0,
+			ActiveKey:       activeKey,
+			StagingPath:     input.Job.StagingPath,
+			CreatedAt:       input.Job.CreatedAt,
+			UpdatedAt:       input.Job.CreatedAt,
+		}); err != nil {
+			if activePublicationExistsOnConflict(ctx, tx, activeKey) {
+				return activePublicationError(input.Job.Identity, input.Job.Format)
+			}
+
+			return err
+		}
+
+		if err := insertPublicationJobDetail(ctx, tx, input.Job); err != nil {
+			return err
+		}
+		if err := insertPublicationJobUploadRow(ctx, tx, input.Job.ID, input.Upload); err != nil {
+			return err
+		}
+
+		var getErr error
+		job, getErr = getPublicationJob(ctx, tx, input.Job.ID)
 
 		return getErr
 	})
@@ -317,6 +351,55 @@ func insertJob(ctx context.Context, q execer, job catalog.Job) error {
 	)
 	if err != nil {
 		return fmt.Errorf("%w: create job: %w", catalog.ErrConflict, err)
+	}
+
+	return nil
+}
+
+func insertPublicationJobDetail(ctx context.Context, q execer, input catalog.CreatePublicationJobInput) error {
+	_, err := q.ExecContext(ctx, `
+		INSERT INTO publication_jobs (
+			job_id, release_name, version, os, architecture, variant, format, publish_metadata_json
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`,
+		input.ID,
+		input.Identity.ReleaseName,
+		input.Identity.Version,
+		input.Identity.OS,
+		input.Identity.Architecture,
+		input.Identity.Variant,
+		input.Format,
+		input.PublishMetadataJSON,
+	)
+	if err != nil {
+		return fmt.Errorf("%w: create publication job: %w", catalog.ErrConflict, err)
+	}
+
+	return nil
+}
+
+func insertPublicationJobUploadRow(
+	ctx context.Context,
+	q execer,
+	jobID catalog.JobID,
+	upload catalog.PublicationJobUpload,
+) error {
+	_, err := q.ExecContext(ctx, `
+		INSERT INTO publication_job_uploads (
+			job_id, format, source_filename, staging_path, source_sha256, size_bytes
+		)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`,
+		jobID,
+		upload.Format,
+		upload.SourceFilename,
+		upload.StagingPath,
+		upload.SourceSHA256.String(),
+		upload.SizeBytes,
+	)
+	if err != nil {
+		return fmt.Errorf("%w: record publication job upload: %w", catalog.ErrConflict, err)
 	}
 
 	return nil

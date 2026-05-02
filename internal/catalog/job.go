@@ -176,6 +176,15 @@ type CreatePublicationJobInput struct {
 	CreatedAt time.Time
 }
 
+// CreatePublicationJobWithUploadInput creates a queued publication job and its accepted upload atomically.
+type CreatePublicationJobWithUploadInput struct {
+	// Job is the queued publication job to create.
+	Job CreatePublicationJobInput
+
+	// Upload is the staged upload accepted for the publication job.
+	Upload PublicationJobUpload
+}
+
 // Validate verifies the create-publication-job input.
 func (input CreatePublicationJobInput) Validate() error {
 	if err := input.ID.Validate(); err != nil {
@@ -195,6 +204,21 @@ func (input CreatePublicationJobInput) Validate() error {
 	}
 	if input.CreatedAt.IsZero() {
 		return fmt.Errorf("%w: created at is required", ErrInvalid)
+	}
+
+	return nil
+}
+
+// Validate verifies the atomic create-publication-job-with-upload input.
+func (input CreatePublicationJobWithUploadInput) Validate() error {
+	if err := input.Job.Validate(); err != nil {
+		return err
+	}
+	if err := input.Upload.Validate(); err != nil {
+		return err
+	}
+	if input.Upload.Format != input.Job.Format {
+		return fmt.Errorf("%w: upload format must match publication job format", ErrInvalid)
 	}
 
 	return nil
