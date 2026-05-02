@@ -12,8 +12,10 @@ today, records durable publication state, stores the uploaded format, optionally
 materializes it for Incus, and exposes only published records through read
 projections.
 
-The write API is separate from the simplestreams read interface. Publishers use
-`/api/...`; Incus clients consume `/streams/v1/...` and `/cas/...`.
+The write API is separate from read interfaces. Publishers use `/api/...`;
+direct-download clients resolve formats through `/api/images/...`, and Incus
+clients consume `/streams/v1/...` plus the CAS paths referenced by generated
+simplestreams metadata.
 
 ## Upload Contract
 
@@ -67,7 +69,6 @@ The initial write API is:
 
 ```text
 POST /api/images
-GET  /api/images/{image_variant_id}
 GET  /api/jobs/{job_id}
 ```
 
@@ -76,11 +77,19 @@ GET  /api/jobs/{job_id}
 It does not hold the request open while validation, hashing, fingerprint
 calculation, CAS promotion, and catalog publication run.
 
-`GET /api/images/{image_variant_id}` returns the concrete image variant, release
-version alias state, format URLs, digests, optional materialization state, and
-the latest publication job state.
-
 `GET /api/jobs/{job_id}` returns publication progress and failure details.
+
+Published images and formats are read back through the direct-download API:
+
+```text
+GET /api/images/{release}/{version-or-alias}/{os}/{architecture}/{variant}
+GET /api/images/{release}/{version-or-alias}/{os}/{architecture}/{variant}/formats
+GET /api/images/{release}/{version-or-alias}/{os}/{architecture}/{variant}/formats/{format}
+GET /api/images/{release}/{version-or-alias}/{os}/{architecture}/{variant}/formats/{format}/download
+```
+
+If `{version-or-alias}` is mutable, responses include the resolved immutable
+release version.
 
 ## Publication Jobs
 
@@ -116,8 +125,8 @@ The publication flow is:
    SQLite transaction.
 7. Mark the job `published`.
 
-Only `published` records may appear in generated simplestreams responses. If any
-step fails, the previous published catalog remains intact and the job is marked
+Only `published` records may appear in generated read responses. If any step
+fails, the previous published catalog remains intact and the job is marked
 `failed` with enough detail for a publisher to understand whether retry or
 manual cleanup is appropriate.
 
@@ -168,7 +177,3 @@ published catalog.
 
 The write API records source digests and derived format/materialization digests
 so later responses can explain what was accepted and what was published.
-
-## Open Questions
-
-No open questions remain for the v1 publishing architecture.

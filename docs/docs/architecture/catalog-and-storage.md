@@ -9,19 +9,25 @@ description: The architecture for release identity, immutable catalog records, a
 downloadable image formats, optional materializations, and a content-addressed
 blob store for image files. The catalog is the authoritative logical view of
 what has been published. The content-addressed store is the authoritative byte
-storage for immutable format and generated materialization blobs.
+storage for immutable format blobs and generated materialization blobs.
 
 The two move together: published catalog records point at CAS blobs, and dynamic
 simplestreams metadata is generated from committed catalog records.
 
 ## Catalog Model
 
+The catalog is a stack:
+
+```text
+release -> release version -> image variant -> stored format -> materialization
+```
+
 A release is the long-lived image line, for example `k0s-base`. A release
 version is an immutable logical version of that release. An image variant is the
 logical image identity for one operating system, architecture, and variant.
-Formats are the concrete downloadable blobs attached to that logical identity.
-Incus/simple-streams output is an optional materialization attached to a stored
-format.
+Formats are concrete downloadable blobs attached to that logical identity.
+Materializations are optional consumer-specific projections attached to stored
+formats.
 
 A concrete image variant is identified by:
 
@@ -46,10 +52,10 @@ Recommended catalog invariants:
   catalog update.
 - API responses distinguish immutable references from mutable aliases.
 
-Direct download consumers should pin immutable format digests or version-specific
-aliases. Incus consumers should pin the full Incus fingerprint or a
-version-specific alias. Human workflows may use mutable aliases such as
-`stable`.
+Direct download consumers should pin immutable format digests, immutable release
+versions, or version-specific aliases. Incus consumers should pin the full Incus
+fingerprint or a version-specific alias. Human workflows may use mutable aliases
+such as `stable`.
 
 ## Aliases
 
@@ -76,19 +82,21 @@ it should record enough context to explain that an alias moved from one immutabl
 release version to another. The simplestreams projection expands release-version
 aliases onto each active concrete image variant.
 
-## State Store
+## Catalog State
 
-SQLite stores the durable catalog and job state for v1. It should contain enough
-information to answer write-side API requests, generate simplestreams metadata,
-and recover incomplete publication jobs after restart.
+The catalog store persists durable catalog and job state. SQLite is the default
+v1 provider; experimental rqlite support follows the same repository contract.
+The store contains enough information to answer write-side API requests, resolve
+direct-download lookups, generate simplestreams metadata, and recover incomplete
+publication jobs after restart.
 
 At minimum, the durable state needs to represent:
 
 - releases, release versions, image variants, and descriptive metadata
 - image variant formats with source filenames, source digests, CAS blob digests,
   and visibility state
-- optional Incus materializations with generated metadata blob references,
-  simplestreams identifiers, Incus fingerprints, and visibility state
+- optional materializations with generated blob references, consumer identifiers,
+  fingerprints or equivalent external identifiers, and visibility state
 - aliases and their current targets
 - minimal alias movement history
 - tombstone state for deleted release versions, image variants, formats, and
@@ -96,8 +104,8 @@ At minimum, the durable state needs to represent:
 - job state, progress, and failure details
 
 The exact schema can evolve during implementation. The architectural requirement
-is that generated read responses come from a consistent committed catalog
-snapshot.
+is that generated read responses and direct-download lookups come from a
+consistent committed catalog snapshot.
 
 ## Retention And Delete
 
@@ -157,16 +165,17 @@ for each directly downloadable format. Incus materializations store the generate
 metadata blob reference and simplestreams-specific fields separately. CAS
 promotion happens before a record becomes visible in the published catalog.
 
+Application clients should resolve and download formats through semantic API
+routes. CAS paths are still recorded in catalog responses for traceability and
+generated projections, but they are not the primary user-facing download
+contract.
+
 ## Consistency Boundary
 
 Clients must never observe a half-published image.
 
 The worker first stages and validates files, computes format digests, generates
 materialization blobs when requested, promotes finalized blobs into CAS, and then
-commits catalog and job state in one SQLite transaction. Generated simplestreams
-responses must not include records whose referenced blobs are not already
-present in CAS.
-
-## Open Questions
-
-No open questions remain for the v1 catalog and storage architecture.
+commits catalog and job state in one atomic store operation. Generated read
+responses must not include records whose referenced blobs are not already present
+in CAS.
