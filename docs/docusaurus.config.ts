@@ -4,7 +4,7 @@ import type * as Preset from '@docusaurus/preset-classic';
 
 const config: Config = {
   title: 'imgsrv',
-  tagline: 'Incus image publishing service',
+  tagline: 'Disk image artifact server',
   future: {
     v4: true,
   },

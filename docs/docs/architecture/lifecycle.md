@@ -13,8 +13,8 @@ It does not define day-2 operations, disaster recovery, or runbooks.
 
 ## Publication Lifecycle
 
-An image moves through a durable job lifecycle before it becomes visible to
-Incus:
+An image moves through a durable job lifecycle before it becomes visible through
+direct downloads or materialization projections:
 
 ```text
 received -> validating -> packaging -> publishing -> published
@@ -29,7 +29,7 @@ shape, but the architecture requires durable state for:
 - publication complete
 - publication failed with useful failure detail
 
-Only the `published` state feeds the read projection.
+Only the `published` state feeds read projections and direct-download lookup.
 
 ## Startup Recovery
 
@@ -47,6 +47,7 @@ Recovery uses the same source-of-truth boundaries as normal publication:
 - staged files live under the job staging directory
 - CAS files are immutable
 - catalog visibility comes from committed SQLite records
+- direct downloads include only active formats
 - simplestreams output includes only active Incus materializations
 
 ## Failure Model
@@ -106,7 +107,7 @@ The v1 architecture deliberately starts with:
 - one active publication by default
 - SQLite state
 - staged files and imgsrv's local filesystem CAS on one data volume by default
-- direct CAS serving, with optional reverse-proxy offload
+- server-mediated direct downloads, with optional backend redirects
 
 Separate worker services, distributed queues, external databases, richer policy,
 and broader image-format support are future evolution points. They should be
@@ -116,7 +117,3 @@ Moving beyond the single-process model should be driven by implementation
 evidence. Examples include the in-process worker harming publication
 reliability, API responsiveness, deployability, or operational isolation. Until
 that pressure exists, the single Go binary remains the lifecycle architecture.
-
-## Open Questions
-
-No open questions remain for the v1 lifecycle architecture.

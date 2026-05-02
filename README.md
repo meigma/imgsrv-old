@@ -1,10 +1,11 @@
 # imgsrv
 
-`imgsrv` is an Incus image publishing service for operating a private
-simplestreams-compatible image server. It is intended to accept authenticated
-image uploads, record immutable release versions and image variants, store
-downloadable image formats in a content-addressed store, and expose optional
-metadata that Incus can consume as a remote image source.
+`imgsrv` is a disk image artifact server for publishing versioned image formats
+and materializing them for consumers such as Incus. It is intended to accept
+authenticated image uploads, record immutable release versions and image
+variants, store downloadable image formats in a content-addressed store, expose
+direct download APIs, and optionally expose metadata that Incus can consume as a
+remote image source.
 
 Status: early implementation. The service entrypoint, scaffolded HTTP API,
 SQLite schema, pluggable CAS storage, and direct CAS blob serving exist;
@@ -67,14 +68,15 @@ SQLite is the default catalog store. Experimental rqlite catalog storage can be
 selected with `--catalog-store rqlite --rqlite-url http://127.0.0.1:4001`; rqlite
 nodes must be started with foreign keys enabled.
 
-Direct CAS serving is enabled by default for sharded immutable blob paths:
+The current service can serve sharded immutable CAS blob paths:
 
 ```text
-/cas/sha256/<first-two-hex>/<64-char-sha256>
+/cas/sha256/{first-two-hex}/{64-char-sha256}
 ```
 
-Use `--serve-cas=false` or `IMGSRV_SERVE_CAS=false` when a reverse proxy serves
-the CAS backend directly.
+The direct CAS handler is an implementation path behind the service. User-facing
+downloads should go through semantic API download routes so `imgsrv` remains the
+policy boundary for visibility, authentication, redirects, and backend behavior.
 
 Server logging defaults to plaintext `slog` records at `info` verbosity. Use
 `--log-format json` or `IMGSRV_LOG_FORMAT=json` for JSON logs, and use

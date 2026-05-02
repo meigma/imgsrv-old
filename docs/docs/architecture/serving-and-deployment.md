@@ -1,16 +1,19 @@
 ---
 title: Serving And Deployment Architecture
-description: The runtime split between imgsvr, the reverse proxy, HTTPS, routing, and cache behavior.
+description: The runtime split between imgsvr, edge infrastructure, HTTPS, routing, and cache behavior.
 ---
 
 # Serving And Deployment Architecture
 
 The default v1 deployment unit is a single Go service and one data volume.
-`imgsvr` serves the write API, generated simplestreams metadata, and CAS blobs
-directly. CAS storage is exposed through an internal store contract and defaults
-to imgsrv's local filesystem adapter under the data volume. A reverse proxy is
-recommended for production TLS and routing, but it is not required for the core
-CAS serving contract.
+`imgsvr` serves the write API, direct-download API, generated simplestreams
+metadata, and artifact bytes. CAS storage is exposed through an internal store
+contract and defaults to imgsrv's local filesystem adapter under the data
+volume.
+
+An edge proxy may terminate TLS and route traffic, but it does not serve CAS
+files as an equivalent product path. Artifact visibility and delivery policy
+remain inside `imgsvr`.
 
 ```text
 publisher/client
@@ -27,16 +30,16 @@ data volume
     +-- staging/jobs/...
     +-- cas/sha256/...
 
-reverse proxy
+edge proxy
     |
     +-- /api/...                     -> imgsvr
     +-- /streams/v1/index.json       -> imgsvr
     +-- /streams/v1/images.json      -> imgsvr
-    +-- /cas/sha256/...              -> imgsvr or static CAS files
+    +-- /cas/sha256/...              -> imgsvr
 ```
 
 This shape keeps small deployments simple while leaving room for production
-infrastructure to take over TLS, routing, and blob serving.
+infrastructure to take over TLS and routing.
 
 The default local adapter is intentionally separate from Go CDK `fileblob`.
 `fileblob` remains available for explicit Go CDK blob URLs, but the default
@@ -49,6 +52,7 @@ large image blobs.
 The Go service owns:
 
 - upload API handling
+- direct-download API handling
 - authentication for write APIs
 - publish metadata and format validation
 - optional materialization generation
@@ -56,39 +60,38 @@ The Go service owns:
 - CAS promotion
 - catalog mutation
 - generated simplestreams metadata
-- CAS blob serving
+- artifact byte delivery
 
 The service is the only component that mutates catalog state. It is also the
 only component that decides when an image is published.
 
-Direct CAS serving must stay narrow: sharded digest-addressed paths only, no
-directory listing, no caller-selected paths, and response behavior compatible
-with Incus image downloads. When practical, direct serving should include
-content length, range support, and long immutable cache headers.
+Download serving must stay narrow: semantic format download routes and
+digest-addressed CAS paths only, no directory listing, no caller-selected paths,
+and response behavior compatible with large image downloads. When practical,
+direct serving should include content length, range support, and long immutable
+cache headers for immutable bytes.
 
-Direct CAS serving should be configurable. Deployments that serve immutable CAS
-files directly from a reverse proxy can disable `imgsvr`'s static CAS handler so
-there is only one serving path for blob content.
+The semantic `/download` API is the durable client contract. It may stream bytes
+with `200 OK` or return `307 Temporary Redirect` to a short-lived backend URL
+after `imgsvr` enforces catalog visibility and access policy.
 
-## Reverse Proxy Responsibilities
+## Edge Proxy Responsibilities
 
-The reverse proxy can own:
+The edge proxy can own:
 
 - TLS termination
 - trusted HTTPS endpoint for Incus clients
-- route dispatch between API, generated metadata, and CAS blobs
-- large static downloads
+- route dispatch to `imgsvr`
 - range requests
 - access logs
-- cache headers for static CAS responses
 
-The reverse proxy does not make publication decisions and does not mutate
-catalog state.
+The edge proxy does not make publication decisions, mutate catalog state, or
+decide whether an artifact is visible.
 
-A reverse proxy may either proxy CAS requests to `imgsvr` or serve immutable CAS
-files directly when deployed with access to the CAS backend. Direct proxy/static
-serving must preserve the same path, caching, and visibility semantics as
-`imgsvr`'s CAS handler.
+The edge proxy should forward API, generated metadata, download, and CAS
+requests to `imgsvr`. If an object-store deployment uses backend redirects, the
+redirect target is produced by `imgsvr`; it is not a separately documented public
+serving path.
 
 ## Routing
 
@@ -98,11 +101,12 @@ The serving model separates mutable dynamic responses from immutable blobs:
 /api/...                     -> imgsvr
 /streams/v1/index.json       -> imgsvr
 /streams/v1/images.json      -> imgsvr
-/cas/sha256/...              -> imgsvr or static CAS files
+/cas/sha256/...              -> imgsvr
 ```
 
 The generated simplestreams paths and CAS paths must resolve under the same
-remote root from Incus' point of view.
+remote root from Incus' point of view. Direct-download clients should use the
+semantic API download routes rather than constructing CAS paths themselves.
 
 The v1 remote lives at the site root. A remote such as
 `https://images.example.com/` serves generated metadata under
@@ -146,19 +150,17 @@ certificate management mechanism is deployment-specific.
 
 ## Scaling Boundary
 
-V1 should not introduce a distributed queue, external database, or separate
-worker service before the single-process design proves it needs one.
+V1 should not introduce a distributed queue, external database, separate
+CAS-serving tier, or separate worker service before the single-process design
+proves it needs one.
 
-The initial serving architecture leaves room to move CAS serving, worker
-execution, or storage behind stronger infrastructure later, but those are
-evolution points rather than v1 requirements.
+The initial serving architecture leaves room to move worker execution or storage
+behind stronger infrastructure later, and object-store deployments may use
+server-issued redirects. Those are backend delivery choices, not separate public
+download APIs.
 
 Splitting the API server and worker into separate processes should be driven by
 implementation evidence, not by the first architecture draft. Evidence could
 include the in-process worker harming publication reliability, API
 responsiveness, deployability, or operational isolation. Until that pressure is
 real, the single Go binary remains the architecture.
-
-## Open Questions
-
-No open questions remain for the v1 serving and deployment architecture.

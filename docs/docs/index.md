@@ -1,18 +1,19 @@
 ---
 title: imgsrv Docs
 slug: /
-description: Documentation for imgsrv, an Incus image publishing service.
+description: Documentation for imgsrv, a disk image artifact server.
 ---
 
 # imgsrv Docs
 
-`imgsrv` is an Incus image publishing service for operating a private
-simplestreams-compatible image server.
+`imgsrv` is a disk image artifact server for publishing versioned image formats
+and materializing them for consumers such as Incus.
 
 The project is in early implementation. The initial service goal is to accept
 authenticated image uploads, publish immutable release versions and concrete
-image variants, store image formats in a content-addressed store, and expose
-optional simplestreams metadata that Incus can consume as a remote image source.
+image variants, store image formats in a content-addressed store, expose direct
+download APIs, and optionally materialize images as simplestreams metadata that
+Incus can consume as a remote image source.
 
 ## Current Status
 

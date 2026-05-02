@@ -1,6 +1,11 @@
 # imgsrv Design Draft
 
-Status: draft for review.
+Status: superseded historical draft.
+
+This document records the initial Incus-focused design sketch. It is not the
+current product architecture. Use the architecture docs under
+`docs/docs/architecture/` for the active design, which now treats `imgsrv` as a
+disk image artifact server with optional consumer materializations.
 
 `imgsrv` is an Incus image publishing service. It accepts authenticated image
 uploads, records immutable image versions, stores image files in a
