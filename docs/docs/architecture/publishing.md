@@ -69,14 +69,23 @@ The initial write API is:
 
 ```text
 POST /api/images
+GET  /api/uploads/{upload_session_id}
 GET  /api/jobs/{job_id}
 ```
 
-`POST /api/images` accepts publish metadata and image files. It returns
-`202 Accepted` after the upload session completes into an accepted source
-artifact and a publication job exists.
-It does not hold the request open while validation, hashing, fingerprint
-calculation, CAS promotion, and catalog publication run.
+`POST /api/images` accepts JSON publish metadata and creates a durable upload
+session. It returns `202 Accepted` with the upload session ID, the tus creation
+URL, the required tus metadata header value, and the session expiration. It does
+not create a publication job and it does not receive image bytes directly.
+
+The client sends bytes to `/api/uploads/tus/` using the tus protocol. The tus
+creation request includes the imgsrv upload session ID in tus metadata; imgsrv
+validates that session and forces the tus upload ID to match it. After tusd
+reports completion, imgsrv claims the local tus file into working storage,
+records an accepted source artifact, and queues a publication job. `GET
+/api/uploads/{upload_session_id}` reports upload-session state and links to the
+job once one exists. It does not hold a request open while validation, hashing,
+fingerprint calculation, CAS promotion, and catalog publication run.
 
 `GET /api/jobs/{job_id}` is the generic job lookup surface. For publication
 jobs, the response includes publication-specific identity, accepted source
@@ -131,10 +140,10 @@ internal implementation step has its own subsystem.
 
 The publication flow is:
 
-1. Validate publish metadata and image files.
+1. Validate JSON publish metadata.
 2. Create or resume a durable upload session for mutable upload transport.
-3. Let the upload backend write only to local upload scratch.
-4. Claim a completed upload into the imgsrv-owned local working directory and
+3. Let local tusd write image bytes only to local upload scratch.
+4. Claim a completed tus upload into the imgsrv-owned local working directory and
    record an accepted source artifact with a typed source location.
 5. Compute and record the accepted source digest from the working file.
 6. If requested, generate the Incus metadata blob and compute the Incus

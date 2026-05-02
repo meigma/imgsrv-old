@@ -5,18 +5,19 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"mime/multipart"
 	"net/http"
 
 	"github.com/felixge/httpsnoop"
 
 	"github.com/meigma/imgsrv/internal/cas"
+	"github.com/meigma/imgsrv/internal/intake"
 	"github.com/meigma/imgsrv/internal/telemetry"
 	"github.com/meigma/imgsrv/internal/upload"
 )
 
 const (
-	problemMediaType = "application/problem+json"
+	problemMediaType     = "application/problem+json"
+	defaultTusUploadPath = "/api/uploads/tus/"
 )
 
 // HandlerOptions configures the HTTP API adapter.
@@ -35,11 +36,18 @@ type HandlerOptions struct {
 
 	// PublicationUploads accepts publisher image uploads. Nil leaves POST /api/images scaffolded.
 	PublicationUploads PublicationUploadService
+
+	// TusUploads handles resumable upload bytes. Nil leaves /api/uploads/tus/ unregistered.
+	TusUploads http.Handler
+
+	// TusUploadPath is the path clients use to create tus uploads.
+	TusUploadPath string
 }
 
-// PublicationUploadService accepts publisher image uploads.
+// PublicationUploadService creates and looks up publisher upload sessions.
 type PublicationUploadService interface {
-	Accept(context.Context, *multipart.Reader) (upload.AcceptedUpload, error)
+	Create(context.Context, upload.CreateInput) (upload.CreatedSession, error)
+	Get(context.Context, intake.UploadSessionID) (upload.SessionStatus, error)
 }
 
 // Problem describes an RFC 9457 problem detail response.
@@ -63,10 +71,18 @@ type Problem struct {
 // NewHandler constructs the v1 HTTP API routes.
 func NewHandler(options HandlerOptions) http.Handler {
 	mux := http.NewServeMux()
+	tusUploadPath := options.TusUploadPath
+	if tusUploadPath == "" {
+		tusUploadPath = defaultTusUploadPath
+	}
 	if options.PublicationUploads != nil {
-		mux.HandleFunc("POST /api/images", createImage(options.PublicationUploads))
+		mux.HandleFunc("POST /api/images", createImage(options.PublicationUploads, tusUploadPath))
+		mux.HandleFunc("GET /api/uploads/{upload_session_id}", getUploadSession(options.PublicationUploads))
 	} else {
 		mux.HandleFunc("POST /api/images", notImplemented)
+	}
+	if options.TusUploads != nil {
+		mux.Handle("/api/uploads/tus/", options.TusUploads)
 	}
 	mux.HandleFunc("GET /api/images/{image_variant_id}", notImplemented)
 	mux.HandleFunc("GET /api/jobs/{job_id}", notImplemented)

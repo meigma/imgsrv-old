@@ -73,6 +73,12 @@ const (
 
 	// UploadBackendTus identifies the future tusd intake adapter.
 	UploadBackendTus UploadBackendKind = "tus"
+
+	// UploadMetadataSessionID is the tus metadata key that binds bytes to durable session intent.
+	UploadMetadataSessionID = "imgsrv-session-id"
+
+	// UploadMetadataSourceFilename is the tus metadata key for the original source filename.
+	UploadMetadataSourceFilename = "source-filename"
 )
 
 // Validate verifies that the upload backend kind is supported.
@@ -321,6 +327,7 @@ func (input AbandonUploadSessionInput) Validate() error {
 // Repository persists durable upload-session state.
 type Repository interface {
 	CreateUploadSession(context.Context, CreateUploadSessionInput) (UploadSession, error)
+	GetUploadSession(context.Context, UploadSessionID) (UploadSession, error)
 	MarkUploadSessionFinished(context.Context, MarkUploadSessionFinishedInput) (UploadSession, error)
 	BeginUploadSessionClaim(context.Context, BeginUploadSessionClaimInput) (UploadSession, error)
 	ClaimUploadSessionWithJobAndSource(

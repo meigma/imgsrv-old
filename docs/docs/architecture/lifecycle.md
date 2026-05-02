@@ -64,9 +64,9 @@ Conceptual upload-session states are:
 
 The implementation encodes this boundary as imgsrv-owned upload-session,
 backend-reference, completed-upload, working-source, and accepted-source-artifact
-types. Transport adapters such as multipart intake or future tusd integration
-may produce completed uploads, but they do not write catalog jobs directly and
-they do not expose backend-owned paths as durable publication state.
+types. The local tusd transport adapter produces completed uploads, but it does
+not write catalog jobs directly and does not expose backend-owned paths as
+durable publication state.
 
 ## Startup Recovery
 
