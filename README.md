@@ -39,8 +39,8 @@ go test ./...
 go build -o bin/imgsrv ./cmd/imgsrv
 ```
 
-Run catalog store integration tests, including the rqlite Testcontainers-backed
-variant:
+Run tagged integration tests, including catalog store provider coverage and the
+Testcontainers-backed end-to-end upload harness:
 
 ```sh
 moon run root:test-integration
