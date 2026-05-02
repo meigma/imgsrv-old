@@ -46,10 +46,11 @@ func TestOpenAppliesCatalogSchema(t *testing.T) {
 		"image_variants",
 		"incus_image_materializations",
 		"jobs",
-		"publication_job_uploads",
+		"publication_source_artifacts",
 		"publication_jobs",
 		"release_versions",
 		"releases",
+		"upload_sessions",
 	}
 	for _, table := range expectedTables {
 		t.Run("table "+table, func(t *testing.T) {
@@ -67,6 +68,8 @@ func TestOpenAppliesCatalogSchema(t *testing.T) {
 		"jobs_active_key_unique_idx",
 		"release_versions_identity_unique_idx",
 		"releases_name_unique_idx",
+		"upload_sessions_backend_ref_unique_idx",
+		"upload_sessions_reconcile_idx",
 	}
 	for _, index := range expectedIndexes {
 		t.Run("index "+index, func(t *testing.T) {
@@ -88,10 +91,10 @@ func TestOpenAppliesCatalogSchema(t *testing.T) {
 		"incus_image_materializations_guard_update",
 		"incus_image_materializations_no_delete",
 		"incus_image_materializations_qcow2_insert",
-		"publication_job_uploads_match_job_format_insert",
-		"publication_job_uploads_no_delete",
-		"publication_job_uploads_no_terminal_insert",
-		"publication_job_uploads_no_update",
+		"publication_source_artifacts_match_job_format_insert",
+		"publication_source_artifacts_no_delete",
+		"publication_source_artifacts_no_terminal_insert",
+		"publication_source_artifacts_no_update",
 		"jobs_no_terminal_update",
 		"publication_jobs_guard_update",
 		"publication_jobs_no_delete",
@@ -172,13 +175,12 @@ func TestCatalogSchemaCheckConstraints(t *testing.T) {
 			run: func(t *testing.T, store *Store) {
 				_, err := store.db.ExecContext(context.Background(), `
 					INSERT INTO jobs (
-						id, kind, state, phase, progress_percent, active_key, staging_path, created_at, updated_at
+						id, kind, state, phase, progress_percent, active_key, created_at, updated_at
 					)
 					VALUES (
 						'job_invalid_state', 'publication', 'waiting', 'received', 0,
 						'ubuntu-base/2026.04.30-1/ubuntu/x86_64/default/qcow2',
-						'staging/jobs/job_invalid_state', '2026-04-30T10:00:00Z',
-						'2026-04-30T10:00:00Z'
+						'2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
 					)
 				`)
 				require.Error(t, err)
@@ -189,12 +191,11 @@ func TestCatalogSchemaCheckConstraints(t *testing.T) {
 			run: func(t *testing.T, store *Store) {
 				_, err := store.db.ExecContext(context.Background(), `
 					INSERT INTO jobs (
-						id, kind, state, phase, progress_percent, active_key, staging_path, created_at, updated_at
+						id, kind, state, phase, progress_percent, active_key, created_at, updated_at
 					)
 					VALUES (
 						'job_invalid_kind', 'scan', 'queued', 'received', 0,
-						'scan/example', 'staging/jobs/job_invalid_kind',
-						'2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
+						'scan/example', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
 					)
 				`)
 				require.Error(t, err)
@@ -205,13 +206,12 @@ func TestCatalogSchemaCheckConstraints(t *testing.T) {
 			run: func(t *testing.T, store *Store) {
 				_, err := store.db.ExecContext(context.Background(), `
 					INSERT INTO jobs (
-						id, kind, state, phase, progress_percent, active_key, staging_path, created_at, updated_at
+						id, kind, state, phase, progress_percent, active_key, created_at, updated_at
 					)
 					VALUES (
 						'job_invalid_phase', 'publication', 'queued', 'scanning', 0,
 						'ubuntu-base/2026.04.30-1/ubuntu/x86_64/default/qcow2',
-						'staging/jobs/job_invalid_phase', '2026-04-30T10:00:00Z',
-						'2026-04-30T10:00:00Z'
+						'2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
 					)
 				`)
 				require.Error(t, err)
@@ -429,13 +429,12 @@ func TestCatalogSchemaRejectsDuplicateActivePublicationJobs(t *testing.T) {
 
 	_, err := store.db.ExecContext(context.Background(), `
 		INSERT INTO jobs (
-			id, kind, state, phase, progress_percent, active_key, staging_path, created_at, updated_at
+			id, kind, state, phase, progress_percent, active_key, created_at, updated_at
 		)
 		VALUES (
 			'job_active_two', 'publication', 'running', 'publishing', 50,
 			'ubuntu-base/2026.04.30-1/ubuntu/x86_64/default/qcow2',
-			'staging/jobs/job_active_two', '2026-04-30T10:01:00Z',
-			'2026-04-30T10:01:00Z'
+			'2026-04-30T10:01:00Z', '2026-04-30T10:01:00Z'
 		)
 	`)
 
@@ -514,13 +513,13 @@ func TestCatalogSchemaRejectsAppendOnlyTableMutation(t *testing.T) {
 			deleteSQL: "DELETE FROM publication_jobs WHERE job_id = 'job_immutable_detail'",
 		},
 		{
-			name: "publication job uploads",
+			name: "publication source artifacts",
 			setup: func(t *testing.T, store *Store) {
 				insertPublicationJob(t, store, "job_immutable_upload", "queued")
-				insertPublicationJobUpload(t, store, "job_immutable_upload")
+				insertPublicationSourceArtifact(t, store, "job_immutable_upload")
 			},
-			updateSQL: "UPDATE publication_job_uploads SET size_bytes = 124 WHERE job_id = 'job_immutable_upload'",
-			deleteSQL: "DELETE FROM publication_job_uploads WHERE job_id = 'job_immutable_upload'",
+			updateSQL: "UPDATE publication_source_artifacts SET size_bytes = 124 WHERE job_id = 'job_immutable_upload'",
+			deleteSQL: "DELETE FROM publication_source_artifacts WHERE job_id = 'job_immutable_upload'",
 		},
 		{
 			name: "alias movements",
@@ -562,7 +561,7 @@ func TestCatalogSchemaRejectsTerminalJobUpdate(t *testing.T) {
 	assert.Contains(t, err.Error(), "terminal jobs")
 }
 
-func TestCatalogSchemaRejectsTerminalPublicationJobUploadInsert(t *testing.T) {
+func TestCatalogSchemaRejectsTerminalPublicationSourceArtifactInsert(t *testing.T) {
 	tests := []string{"succeeded", "failed"}
 
 	for _, state := range tests {
@@ -571,11 +570,12 @@ func TestCatalogSchemaRejectsTerminalPublicationJobUploadInsert(t *testing.T) {
 			insertPublicationJob(t, store, "job_terminal_upload_"+state, state)
 
 			_, err := store.db.ExecContext(context.Background(), `
-				INSERT INTO publication_job_uploads (
-					job_id, format, source_filename, staging_path, source_sha256, size_bytes
+				INSERT INTO publication_source_artifacts (
+					job_id, format, source_filename, source_location_kind, source_location_value,
+					source_sha256, size_bytes
 				)
-				VALUES (?, 'qcow2', 'disk.qcow2', ?, 'sha256-source', 123)
-			`, "job_terminal_upload_"+state, "staging/jobs/job_terminal_upload_"+state+"/disk.qcow2")
+				VALUES (?, 'qcow2', 'disk.qcow2', 'local_path', ?, 'sha256-source', 123)
+			`, "job_terminal_upload_"+state, "working/jobs/job_terminal_upload_"+state+"/disk.qcow2")
 
 			require.Error(t, err)
 		})
@@ -885,11 +885,11 @@ func insertGenericJob(
 
 	_, err := store.db.ExecContext(context.Background(), `
 		INSERT INTO jobs (
-			id, kind, state, phase, progress_percent, active_key, staging_path,
+			id, kind, state, phase, progress_percent, active_key,
 			failure_message, created_at, updated_at, started_at, finished_at
 		)
 		VALUES (
-			?, 'publication', ?, ?, ?, ?, ?, ?, '2026-04-30T10:00:00Z',
+			?, 'publication', ?, ?, ?, ?, ?, '2026-04-30T10:00:00Z',
 			'2026-04-30T10:00:00Z', ?, ?
 		)
 	`,
@@ -898,7 +898,6 @@ func insertGenericJob(
 		phase,
 		progress,
 		activeKey,
-		"staging/jobs/"+id,
 		nullableString(failureMessageForJobState(state)),
 		nullableString(startedAtForJobState(state)),
 		nullableString(finishedAtForJobState(state)),
@@ -928,15 +927,16 @@ func insertPublicationJobWithArchitecture(t *testing.T, store *Store, id string,
 	require.NoError(t, err)
 }
 
-func insertPublicationJobUpload(t *testing.T, store *Store, jobID string) {
+func insertPublicationSourceArtifact(t *testing.T, store *Store, jobID string) {
 	t.Helper()
 
 	_, err := store.db.ExecContext(context.Background(), `
-		INSERT INTO publication_job_uploads (
-			job_id, format, source_filename, staging_path, source_sha256, size_bytes
+		INSERT INTO publication_source_artifacts (
+			job_id, format, source_filename, source_location_kind, source_location_value,
+			source_sha256, size_bytes
 		)
-		VALUES (?, 'qcow2', 'disk.qcow2', ?, 'sha256-source', 123)
-	`, jobID, "staging/jobs/"+jobID+"/disk.qcow2")
+		VALUES (?, 'qcow2', 'disk.qcow2', 'local_path', ?, 'sha256-source', 123)
+	`, jobID, "working/jobs/"+jobID+"/disk.qcow2")
 	require.NoError(t, err)
 }
 

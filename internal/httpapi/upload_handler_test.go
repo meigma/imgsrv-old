@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/catalog"
+	"github.com/meigma/imgsrv/internal/intake"
 	sqlitestore "github.com/meigma/imgsrv/internal/store/sqlite"
 	"github.com/meigma/imgsrv/internal/upload"
 )
@@ -52,7 +54,9 @@ func TestCreateImageAcceptsMultipartUpload(t *testing.T) {
 	assert.Equal(t, mustHTTPDigest(t, "qcow2 bytes").String(), payload.SourceSHA256)
 	assert.Equal(t, int64(len("qcow2 bytes")), payload.SizeBytes)
 	assert.Equal(t, "ubuntu-base", payload.Identity.ReleaseName)
-	assert.Equal(t, 1, repo.calls)
+	assert.Equal(t, 1, repo.claimCalls)
+	assert.NotContains(t, response.Body.String(), "source_location")
+	assert.NotContains(t, response.Body.String(), repo.claimInput.Source.Location.Value)
 }
 
 func TestCreateImageRejectsMalformedRequests(t *testing.T) {
@@ -169,7 +173,7 @@ func TestCreateImageMapsUploadFailures(t *testing.T) {
 	}
 }
 
-func TestCreateImagePersistsJobAndUploadWithSQLiteStore(t *testing.T) {
+func TestCreateImagePersistsJobAndSourceArtifactWithSQLiteStore(t *testing.T) {
 	ctx := context.Background()
 	store, err := sqlitestore.Open(ctx, sqlitestore.Config{DataDir: t.TempDir()})
 	require.NoError(t, err)
@@ -179,9 +183,13 @@ func TestCreateImagePersistsJobAndUploadWithSQLiteStore(t *testing.T) {
 
 	service, err := upload.NewService(upload.Options{
 		Repository: store,
-		StagingDir: filepath.Join(t.TempDir(), "staging"),
+		UploadDir:  prepareTestDir(t, filepath.Join(t.TempDir(), "uploads")),
+		WorkingDir: prepareTestDir(t, filepath.Join(t.TempDir(), "working")),
 		NewJobID: func() (catalog.JobID, error) {
 			return "job_functional", nil
+		},
+		NewUploadSessionID: func() (intake.UploadSessionID, error) {
+			return "upl_functional", nil
 		},
 		Now: fixedHTTPNow,
 	})
@@ -209,10 +217,12 @@ func TestCreateImagePersistsJobAndUploadWithSQLiteStore(t *testing.T) {
 		Architecture: "x86_64",
 		Variant:      "default",
 	}, job.Identity)
-	require.Len(t, job.Uploads, 1)
-	assert.Equal(t, catalog.ImageFormatQCOW2, job.Uploads[0].Format)
-	assert.Equal(t, mustHTTPDigest(t, "qcow2 bytes"), job.Uploads[0].SourceSHA256)
-	assert.Equal(t, int64(len("qcow2 bytes")), job.Uploads[0].SizeBytes)
+	require.Len(t, job.Sources, 1)
+	assert.Equal(t, catalog.ImageFormatQCOW2, job.Sources[0].Format)
+	assert.Equal(t, catalog.SourceLocationLocalPath, job.Sources[0].Location.Kind)
+	assert.True(t, filepath.IsAbs(job.Sources[0].Location.Value))
+	assert.Equal(t, mustHTTPDigest(t, "qcow2 bytes"), job.Sources[0].SourceSHA256)
+	assert.Equal(t, int64(len("qcow2 bytes")), job.Sources[0].SizeBytes)
 }
 
 func newUploadHandler(t *testing.T, options upload.Options) (http.Handler, *fakeUploadRepository) {
@@ -220,9 +230,14 @@ func newUploadHandler(t *testing.T, options upload.Options) (http.Handler, *fake
 
 	repo := &fakeUploadRepository{}
 	options.Repository = repo
-	options.StagingDir = t.TempDir()
+	root := t.TempDir()
+	options.UploadDir = prepareTestDir(t, filepath.Join(root, "uploads"))
+	options.WorkingDir = prepareTestDir(t, filepath.Join(root, "working"))
 	options.NewJobID = func() (catalog.JobID, error) {
 		return "job_http", nil
+	}
+	options.NewUploadSessionID = func() (intake.UploadSessionID, error) {
+		return "upl_http", nil
 	}
 	options.Now = fixedHTTPNow
 	service, err := upload.NewService(options)
@@ -232,17 +247,59 @@ func newUploadHandler(t *testing.T, options upload.Options) (http.Handler, *fake
 }
 
 type fakeUploadRepository struct {
-	input catalog.CreatePublicationJobWithUploadInput
-	err   error
-	calls int
+	createInput intake.CreateUploadSessionInput
+	claimInput  intake.ClaimUploadSessionWithJobAndSourceInput
+	err         error
+	claimCalls  int
 }
 
-func (repo *fakeUploadRepository) CreatePublicationJobWithUpload(
+func (repo *fakeUploadRepository) CreateUploadSession(
 	_ context.Context,
-	input catalog.CreatePublicationJobWithUploadInput,
+	input intake.CreateUploadSessionInput,
+) (intake.UploadSession, error) {
+	repo.createInput = input
+
+	return intake.UploadSession{
+		ID:         input.ID,
+		BackendRef: input.BackendRef,
+		State:      intake.UploadSessionUploading,
+		Intent:     input.Intent,
+		ExpiresAt:  input.ExpiresAt,
+	}, nil
+}
+
+func (repo *fakeUploadRepository) MarkUploadSessionFinished(
+	_ context.Context,
+	input intake.MarkUploadSessionFinishedInput,
+) (intake.UploadSession, error) {
+	return intake.UploadSession{
+		ID:         input.ID,
+		BackendRef: repo.createInput.BackendRef,
+		State:      intake.UploadSessionFinishedUnclaimed,
+		Intent:     repo.createInput.Intent,
+		ExpiresAt:  repo.createInput.ExpiresAt,
+	}, nil
+}
+
+func (repo *fakeUploadRepository) BeginUploadSessionClaim(
+	_ context.Context,
+	input intake.BeginUploadSessionClaimInput,
+) (intake.UploadSession, error) {
+	return intake.UploadSession{
+		ID:         input.ID,
+		BackendRef: repo.createInput.BackendRef,
+		State:      intake.UploadSessionClaiming,
+		Intent:     repo.createInput.Intent,
+		ExpiresAt:  repo.createInput.ExpiresAt,
+	}, nil
+}
+
+func (repo *fakeUploadRepository) ClaimUploadSessionWithJobAndSource(
+	_ context.Context,
+	input intake.ClaimUploadSessionWithJobAndSourceInput,
 ) (catalog.PublicationJob, error) {
-	repo.calls++
-	repo.input = input
+	repo.claimCalls++
+	repo.claimInput = input
 	if repo.err != nil {
 		return catalog.PublicationJob{}, repo.err
 	}
@@ -255,15 +312,42 @@ func (repo *fakeUploadRepository) CreatePublicationJobWithUpload(
 			Phase:           catalog.JobPhaseReceived,
 			ProgressPercent: 0,
 			ActiveKey:       input.Job.ActiveKey(),
-			StagingPath:     input.Job.StagingPath,
 			CreatedAt:       input.Job.CreatedAt,
 			UpdatedAt:       input.Job.CreatedAt,
 		},
 		Identity:            input.Job.Identity,
 		Format:              input.Job.Format,
 		PublishMetadataJSON: input.Job.PublishMetadataJSON,
-		Uploads:             []catalog.PublicationJobUpload{input.Upload},
+		Sources:             []catalog.AcceptedSourceArtifact{input.Source},
 	}, nil
+}
+
+func (repo *fakeUploadRepository) AbandonUploadSession(
+	_ context.Context,
+	input intake.AbandonUploadSessionInput,
+) (intake.UploadSession, error) {
+	return intake.UploadSession{
+		ID:         input.ID,
+		BackendRef: repo.createInput.BackendRef,
+		State:      intake.UploadSessionAbandoned,
+		Intent:     repo.createInput.Intent,
+		ExpiresAt:  repo.createInput.ExpiresAt,
+	}, nil
+}
+
+func (repo *fakeUploadRepository) ListReconcilableUploadSessions(
+	context.Context,
+	time.Time,
+) ([]intake.UploadSession, error) {
+	return nil, nil
+}
+
+func prepareTestDir(t *testing.T, dir string) string {
+	t.Helper()
+
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+
+	return dir
 }
 
 type uploadMultipartPart func(*testing.T, *multipart.Writer)

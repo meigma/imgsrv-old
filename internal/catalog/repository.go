@@ -13,8 +13,11 @@ type JobRepository interface {
 // PublicationJobRepository persists publication-specific job state.
 type PublicationJobRepository interface {
 	CreatePublicationJob(context.Context, CreatePublicationJobInput) (PublicationJob, error)
-	CreatePublicationJobWithUpload(context.Context, CreatePublicationJobWithUploadInput) (PublicationJob, error)
-	RecordPublicationJobUpload(context.Context, RecordPublicationJobUploadInput) (PublicationJobUpload, error)
+	CreatePublicationJobWithSource(context.Context, CreatePublicationJobWithSourceInput) (PublicationJob, error)
+	RecordPublicationSourceArtifact(
+		context.Context,
+		RecordPublicationSourceArtifactInput,
+	) (AcceptedSourceArtifact, error)
 	GetPublicationJob(context.Context, JobID) (PublicationJob, error)
 	ListIncompletePublicationJobs(context.Context) ([]PublicationJob, error)
 }

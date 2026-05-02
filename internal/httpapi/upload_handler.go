@@ -7,6 +7,7 @@ import (
 	"net/url"
 
 	"github.com/meigma/imgsrv/internal/catalog"
+	"github.com/meigma/imgsrv/internal/intake"
 	"github.com/meigma/imgsrv/internal/upload"
 )
 
@@ -79,16 +80,16 @@ func createImage(uploads PublicationUploadService) http.HandlerFunc {
 				Variant:      accepted.Job.Identity.Variant,
 			},
 			Format:         accepted.Job.Format,
-			SourceFilename: accepted.Upload.SourceFilename,
-			SourceSHA256:   accepted.Upload.SourceSHA256.String(),
-			SizeBytes:      accepted.Upload.SizeBytes,
+			SourceFilename: accepted.Source.SourceFilename,
+			SourceSHA256:   accepted.Source.SourceSHA256.String(),
+			SizeBytes:      accepted.Source.SizeBytes,
 		})
 	}
 }
 
 func writeUploadProblem(writer http.ResponseWriter, request *http.Request, err error) {
 	switch {
-	case errors.Is(err, upload.ErrInvalidInput):
+	case errors.Is(err, upload.ErrInvalidInput), errors.Is(err, intake.ErrInvalid):
 		writeProblem(writer, request, Problem{
 			Type:     invalidUploadProblemType,
 			Title:    http.StatusText(http.StatusBadRequest),
@@ -104,7 +105,7 @@ func writeUploadProblem(writer http.ResponseWriter, request *http.Request, err e
 			Detail:   err.Error(),
 			Instance: request.URL.RequestURI(),
 		})
-	case errors.Is(err, catalog.ErrActivePublication):
+	case errors.Is(err, catalog.ErrActivePublication), errors.Is(err, intake.ErrConflict):
 		writeProblem(writer, request, Problem{
 			Type:     activePublicationProblemType,
 			Title:    http.StatusText(http.StatusConflict),

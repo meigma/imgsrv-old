@@ -278,24 +278,24 @@ END;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
-CREATE TRIGGER publication_job_uploads_no_update
-BEFORE UPDATE ON publication_job_uploads
+CREATE TRIGGER publication_source_artifacts_no_update
+BEFORE UPDATE ON publication_source_artifacts
 BEGIN
-    SELECT RAISE(ABORT, 'publication_job_uploads are immutable');
+    SELECT RAISE(ABORT, 'publication_source_artifacts are immutable');
 END;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
-CREATE TRIGGER publication_job_uploads_no_delete
-BEFORE DELETE ON publication_job_uploads
+CREATE TRIGGER publication_source_artifacts_no_delete
+BEFORE DELETE ON publication_source_artifacts
 BEGIN
-    SELECT RAISE(ABORT, 'publication_job_uploads are immutable');
+    SELECT RAISE(ABORT, 'publication_source_artifacts are immutable');
 END;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
-CREATE TRIGGER publication_job_uploads_match_job_format_insert
-BEFORE INSERT ON publication_job_uploads
+CREATE TRIGGER publication_source_artifacts_match_job_format_insert
+BEFORE INSERT ON publication_source_artifacts
 WHEN NOT EXISTS (
     SELECT 1
     FROM publication_jobs
@@ -303,13 +303,13 @@ WHEN NOT EXISTS (
         AND format = NEW.format
 )
 BEGIN
-    SELECT RAISE(ABORT, 'publication job uploads must match publication job format');
+    SELECT RAISE(ABORT, 'publication source artifacts must match publication job format');
 END;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
-CREATE TRIGGER publication_job_uploads_no_terminal_insert
-BEFORE INSERT ON publication_job_uploads
+CREATE TRIGGER publication_source_artifacts_no_terminal_insert
+BEFORE INSERT ON publication_source_artifacts
 WHEN EXISTS (
     SELECT 1
     FROM jobs
@@ -317,7 +317,7 @@ WHEN EXISTS (
         AND state IN ('succeeded', 'failed')
 )
 BEGIN
-    SELECT RAISE(ABORT, 'cannot add uploads to terminal publication jobs');
+    SELECT RAISE(ABORT, 'cannot add source artifacts to terminal publication jobs');
 END;
 -- +goose StatementEnd
 
@@ -374,10 +374,10 @@ DROP TRIGGER aliases_no_delete;
 DROP TRIGGER aliases_guard_update;
 DROP TRIGGER alias_movements_no_delete;
 DROP TRIGGER alias_movements_no_update;
-DROP TRIGGER publication_job_uploads_no_terminal_insert;
-DROP TRIGGER publication_job_uploads_match_job_format_insert;
-DROP TRIGGER publication_job_uploads_no_delete;
-DROP TRIGGER publication_job_uploads_no_update;
+DROP TRIGGER publication_source_artifacts_no_terminal_insert;
+DROP TRIGGER publication_source_artifacts_match_job_format_insert;
+DROP TRIGGER publication_source_artifacts_no_delete;
+DROP TRIGGER publication_source_artifacts_no_update;
 DROP TRIGGER publication_jobs_no_delete;
 DROP TRIGGER publication_jobs_guard_update;
 DROP TRIGGER jobs_no_terminal_update;

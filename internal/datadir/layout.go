@@ -38,9 +38,14 @@ func (layout Layout) DatabasePath() string {
 	return filepath.Join(layout.StateDir(), databaseFileName)
 }
 
-// StagingDir returns the directory for staged publication work.
-func (layout Layout) StagingDir() string {
-	return filepath.Join(layout.root, "staging")
+// UploadDir returns the upload-backend-owned local scratch directory.
+func (layout Layout) UploadDir() string {
+	return filepath.Join(layout.root, "uploads")
+}
+
+// WorkingDir returns the imgsrv/job-owned local processing directory.
+func (layout Layout) WorkingDir() string {
+	return filepath.Join(layout.root, "working")
 }
 
 // CASDir returns the directory for immutable CAS blobs.
