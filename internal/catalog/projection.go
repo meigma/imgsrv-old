@@ -5,8 +5,11 @@ type ProjectionImage struct {
 	// Image is the published image variant.
 	Image ImageVariant
 
-	// Artifacts are the CAS-backed simplestreams artifacts for this image.
-	Artifacts []ImageArtifact
+	// Format is the qcow2 format exposed through Incus.
+	Format ImageVariantFormat
+
+	// IncusMaterialization is the simplestreams materialization for this image.
+	IncusMaterialization IncusMaterialization
 
 	// Aliases are the aliases currently targeting this image.
 	Aliases []Alias

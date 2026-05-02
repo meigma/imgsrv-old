@@ -5,7 +5,7 @@ import "context"
 // JobRepository persists publication job state.
 type JobRepository interface {
 	CreatePublicationJob(context.Context, CreatePublicationJobInput) (PublicationJob, error)
-	RecordJobArtifact(context.Context, RecordJobArtifactInput) (JobArtifact, error)
+	RecordJobUpload(context.Context, RecordJobUploadInput) (JobUpload, error)
 	GetPublicationJob(context.Context, JobID) (PublicationJob, error)
 	SetPublicationJobState(context.Context, SetPublicationJobStateInput) (PublicationJob, error)
 	FailPublicationJob(context.Context, FailPublicationJobInput) (PublicationJob, error)

@@ -2,18 +2,18 @@
 
 `imgsrv` is an Incus image publishing service for operating a private
 simplestreams-compatible image server. It is intended to accept authenticated
-image uploads, record immutable image versions, store image artifacts in a
-content-addressed store, and expose metadata that Incus can consume as a remote
-image source.
+image uploads, record immutable release versions and image variants, store
+downloadable image formats in a content-addressed store, and expose optional
+metadata that Incus can consume as a remote image source.
 
 Status: early implementation. The service entrypoint, scaffolded HTTP API,
 SQLite schema, pluggable CAS storage, and direct CAS blob serving exist;
 publishing and worker logic has not landed yet. The current product direction
-is captured in [DESIGN.md](DESIGN.md).
+is captured in the [architecture docs](docs/docs/architecture/index.md).
 
 ## Repository Layout
 
-- [DESIGN.md](DESIGN.md) — design draft for the initial service shape.
+- [DESIGN.md](DESIGN.md) — historical design draft for the initial service shape.
 - [cmd/imgsrv](cmd/imgsrv) — Go service entrypoint.
 - [internal/cli](internal/cli) — Cobra/Viper command wiring.
 - [internal/httpapi](internal/httpapi) — HTTP API adapter.
@@ -113,7 +113,8 @@ moon ci --summary minimal
 
 - Project docs: <https://imgsrv.meigma.dev>
 - Repository: <https://github.com/meigma/imgsrv>
-- Design draft: [DESIGN.md](DESIGN.md)
+- Architecture docs: [docs/docs/architecture](docs/docs/architecture/index.md)
+- Historical design draft: [DESIGN.md](DESIGN.md)
 
 ## Support
 

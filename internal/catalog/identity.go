@@ -14,6 +14,12 @@ type ReleaseVersionID string
 // ImageVariantID identifies a concrete published image variant.
 type ImageVariantID string
 
+// ImageVariantFormatID identifies one stored format for an image variant.
+type ImageVariantFormatID string
+
+// IncusMaterializationID identifies an Incus projection for a stored image format.
+type IncusMaterializationID string
+
 // JobID identifies a publication job.
 type JobID string
 
@@ -137,6 +143,24 @@ func (id ReleaseVersionID) Validate() error {
 func (id ImageVariantID) Validate() error {
 	if strings.TrimSpace(string(id)) == "" {
 		return fmt.Errorf("%w: image variant id is required", ErrInvalid)
+	}
+
+	return nil
+}
+
+// Validate verifies that the image variant format ID is present.
+func (id ImageVariantFormatID) Validate() error {
+	if strings.TrimSpace(string(id)) == "" {
+		return fmt.Errorf("%w: image variant format id is required", ErrInvalid)
+	}
+
+	return nil
+}
+
+// Validate verifies that the Incus materialization ID is present.
+func (id IncusMaterializationID) Validate() error {
+	if strings.TrimSpace(string(id)) == "" {
+		return fmt.Errorf("%w: incus materialization id is required", ErrInvalid)
 	}
 
 	return nil

@@ -50,7 +50,8 @@ The Go service owns:
 
 - upload API handling
 - authentication for write APIs
-- metadata and artifact validation
+- publish metadata and format validation
+- optional materialization generation
 - publication job state
 - CAS promotion
 - catalog mutation

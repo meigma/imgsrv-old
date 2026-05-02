@@ -5,10 +5,11 @@ description: The architecture for release identity, immutable catalog records, a
 
 # Catalog And Storage Architecture
 
-`imgsvr` owns a catalog of releases, release versions, image variants, and a
-content-addressed blob store for image files. The catalog is the authoritative
-logical view of what has been published. The content-addressed store is the
-authoritative byte storage for immutable image variant artifacts.
+`imgsvr` owns a catalog of releases, release versions, image variants, directly
+downloadable image formats, optional materializations, and a content-addressed
+blob store for image files. The catalog is the authoritative logical view of
+what has been published. The content-addressed store is the authoritative byte
+storage for immutable format and generated materialization blobs.
 
 The two move together: published catalog records point at CAS blobs, and dynamic
 simplestreams metadata is generated from committed catalog records.
@@ -17,8 +18,10 @@ simplestreams metadata is generated from committed catalog records.
 
 A release is the long-lived image line, for example `k0s-base`. A release
 version is an immutable logical version of that release. An image variant is the
-concrete Incus-publishable artifact set for one operating system, architecture,
-and variant.
+logical image identity for one operating system, architecture, and variant.
+Formats are the concrete downloadable blobs attached to that logical identity.
+Incus/simple-streams output is an optional materialization attached to a stored
+format.
 
 A concrete image variant is identified by:
 
@@ -34,7 +37,8 @@ Recommended catalog invariants:
 - `(release, version)` uniquely identifies one immutable release version.
 - `(release version, os, architecture, variant)` uniquely identifies one
   published image variant.
-- Published release versions and image variants cannot be modified in place.
+- Published release versions, image variants, formats, and materializations
+  cannot be modified in place.
 - A tombstoned release version or variant cannot be recreated with different
   content.
 - CAS blobs cannot be overwritten.
@@ -42,8 +46,10 @@ Recommended catalog invariants:
   catalog update.
 - API responses distinguish immutable references from mutable aliases.
 
-Automation should pin the full Incus fingerprint or a version-specific alias.
-Human workflows may use mutable aliases such as `stable`.
+Direct download consumers should pin immutable format digests or version-specific
+aliases. Incus consumers should pin the full Incus fingerprint or a
+version-specific alias. Human workflows may use mutable aliases such as
+`stable`.
 
 ## Aliases
 
@@ -79,11 +85,14 @@ and recover incomplete publication jobs after restart.
 At minimum, the durable state needs to represent:
 
 - releases, release versions, image variants, and descriptive metadata
+- image variant formats with source filenames, source digests, CAS blob digests,
+  and visibility state
+- optional Incus materializations with generated metadata blob references,
+  simplestreams identifiers, Incus fingerprints, and visibility state
 - aliases and their current targets
 - minimal alias movement history
-- artifact paths, sizes, and digests
-- Incus fingerprints
-- tombstone state for deleted release versions and image variants
+- tombstone state for deleted release versions, image variants, formats, and
+  materializations
 - job state, progress, and failure details
 
 The exact schema can evolve during implementation. The architectural requirement
@@ -97,11 +106,11 @@ variants, and CAS blobs remain until an authenticated administrative delete
 requests removal.
 
 Delete is a tombstone operation for the catalog record. Tombstoned release
-versions hide all of their image variants; tombstoned variants hide only that
-concrete artifact set. Hidden variants stop appearing in generated
-simplestreams metadata, and their image content may be removed from CAS for
-storage management. The database records remain so original immutable identities
-cannot be deleted and then recreated with different content.
+versions hide all of their image variants; tombstoned variants hide the logical
+image identity; tombstoned formats stop direct format downloads; tombstoned
+Incus materializations stop appearing in generated simplestreams metadata. The
+database records remain so original immutable identities cannot be deleted and
+then recreated with different content.
 
 CAS blob removal must preserve the catalog invariants. A blob can be removed only
 when no non-tombstoned catalog record still references it.
@@ -135,26 +144,28 @@ each promised backend needs its own integration coverage.
 
 ## Content-Addressed Storage
 
-CAS paths are derived from artifact digests. They are immutable and safe to serve
+CAS paths are derived from blob digests. They are immutable and safe to serve
 with long cache lifetimes.
 
-For a split VM image, CAS stores:
+For v1, CAS stores:
 
-- the Incus metadata tarball
-- the VM root disk
+- the uploaded `qcow2` format blob
+- the generated Incus metadata tarball when an Incus materialization is requested
 
-The catalog stores the digest, size, and simplestreams item metadata needed to
-reference each blob. CAS promotion happens before a record becomes visible in
-the published catalog.
+The catalog stores the digest, source digest, source filename, size, and CAS path
+for each directly downloadable format. Incus materializations store the generated
+metadata blob reference and simplestreams-specific fields separately. CAS
+promotion happens before a record becomes visible in the published catalog.
 
 ## Consistency Boundary
 
 Clients must never observe a half-published image.
 
-The worker first stages and validates files, computes digests and fingerprints,
-promotes finalized blobs into CAS, and then commits catalog and job state in one
-SQLite transaction. Generated simplestreams responses must not include records
-whose referenced blobs are not already present in CAS.
+The worker first stages and validates files, computes format digests, generates
+materialization blobs when requested, promotes finalized blobs into CAS, and then
+commits catalog and job state in one SQLite transaction. Generated simplestreams
+responses must not include records whose referenced blobs are not already
+present in CAS.
 
 ## Open Questions
 

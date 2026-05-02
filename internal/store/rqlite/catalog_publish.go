@@ -12,6 +12,12 @@ import (
 
 const statementsPerAliasAssignment = 2
 
+type casBlobInput struct {
+	digest    cas.Digest
+	sizeBytes int64
+	casPath   string
+}
+
 // CompletePublication commits verified publication work into visible catalog state.
 func (store *Store) CompletePublication(
 	ctx context.Context,
@@ -64,6 +70,15 @@ func validatePublicationJobForCompletion(
 			job.ImageVariantID,
 		)
 	}
+	if job.Format != input.Format.Format {
+		return fmt.Errorf("%w: publication job format does not match image format", catalog.ErrConflict)
+	}
+	if job.ImageFormatID != "" && job.ImageFormatID != input.Format.ID {
+		return fmt.Errorf("%w: publication job already references image format %q",
+			catalog.ErrConflict,
+			job.ImageFormatID,
+		)
+	}
 
 	return nil
 }
@@ -77,14 +92,20 @@ func (store *Store) completeExistingPublication(
 	if existing.TombstonedAt != nil {
 		return catalog.ImageVariant{}, fmt.Errorf("%w: image variant identity is tombstoned", catalog.ErrConflict)
 	}
-	if !samePublishedContent(existing, input) {
+	if !samePublishedVariantMetadata(existing, input.Variant) {
 		return catalog.ImageVariant{}, fmt.Errorf(
-			"%w: image variant identity already exists with different content",
+			"%w: image variant identity already exists with different metadata",
 			catalog.ErrConflict,
 		)
 	}
 
+	formatStatements, publishedFormat, err := store.existingPublicationFormatStatements(ctx, existing, input)
+	if err != nil {
+		return catalog.ImageVariant{}, err
+	}
+
 	statements := append([]statement{}, identityStatements...)
+	statements = append(statements, formatStatements...)
 	aliasStatements, err := store.aliasAssignmentStatements(
 		ctx,
 		input.Release,
@@ -99,7 +120,14 @@ func (store *Store) completeExistingPublication(
 	statements = append(statements, aliasStatements...)
 	statements = append(
 		statements,
-		markJobPublishedStatement(input.JobID, existing.ID, input.Variant.Identity, input.CompletedAt),
+		markJobPublishedStatement(
+			input.JobID,
+			existing.ID,
+			publishedFormat.ID,
+			input.Variant.Identity,
+			input.Format.Format,
+			input.CompletedAt,
+		),
 	)
 
 	results, err := store.client.execute(ctx, true, statements)
@@ -119,13 +147,19 @@ func (store *Store) insertNewPublication(
 	input catalog.CompletePublicationInput,
 ) (catalog.ImageVariant, error) {
 	statements := append([]statement{}, identityStatements...)
-	casBlobStatements, err := store.insertCASBlobStatements(ctx, input.Artifacts, input.CompletedAt)
+	casBlobStatements, err := store.insertPublicationCASBlobStatements(ctx, input, input.CompletedAt)
 	if err != nil {
 		return catalog.ImageVariant{}, err
 	}
 	statements = append(statements, casBlobStatements...)
 	statements = append(statements, insertPublishedImageVariantStatement(input))
-	statements = append(statements, insertImageArtifactStatements(input.Variant.ID, input.Artifacts)...)
+	statements = append(statements, insertImageVariantFormatStatement(input.Format, input.CompletedAt))
+	if input.IncusMaterialization != nil {
+		statements = append(
+			statements,
+			insertIncusMaterializationStatement(*input.IncusMaterialization, input.CompletedAt),
+		)
+	}
 
 	aliasStatements, err := store.aliasAssignmentStatements(
 		ctx,
@@ -141,7 +175,14 @@ func (store *Store) insertNewPublication(
 	statements = append(statements, aliasStatements...)
 	statements = append(
 		statements,
-		markJobPublishedStatement(input.JobID, input.Variant.ID, input.Variant.Identity, input.CompletedAt),
+		markJobPublishedStatement(
+			input.JobID,
+			input.Variant.ID,
+			input.Format.ID,
+			input.Variant.Identity,
+			input.Format.Format,
+			input.CompletedAt,
+		),
 	)
 
 	results, err := store.client.execute(ctx, true, statements)
@@ -153,6 +194,100 @@ func (store *Store) insertNewPublication(
 	}
 
 	return store.GetImageVariant(ctx, input.Variant.ID)
+}
+
+func (store *Store) existingPublicationFormatStatements(
+	ctx context.Context,
+	existing catalog.ImageVariant,
+	input catalog.CompletePublicationInput,
+) ([]statement, catalog.ImageVariantFormat, error) {
+	publishedFormat, ok := findImageVariantFormat(existing.Formats, input.Format.Format)
+	if !ok {
+		statements, err := store.insertPublicationCASBlobStatements(ctx, input, input.CompletedAt)
+		if err != nil {
+			return nil, catalog.ImageVariantFormat{}, err
+		}
+		statements = append(statements, insertImageVariantFormatStatement(input.Format, input.CompletedAt))
+		if input.IncusMaterialization != nil {
+			statements = append(
+				statements,
+				insertIncusMaterializationStatement(*input.IncusMaterialization, input.CompletedAt),
+			)
+		}
+
+		return statements, input.Format, nil
+	}
+
+	if publishedFormat.TombstonedAt != nil {
+		return nil, catalog.ImageVariantFormat{}, fmt.Errorf("%w: image format %q is tombstoned",
+			catalog.ErrConflict,
+			publishedFormat.Format,
+		)
+	}
+	if !samePublishedFormatMetadata(publishedFormat, input.Format) {
+		return nil, catalog.ImageVariantFormat{}, fmt.Errorf(
+			"%w: image format %q already exists with different content",
+			catalog.ErrConflict,
+			publishedFormat.Format,
+		)
+	}
+	publishedMaterialization, ok := findIncusMaterialization(existing.IncusMaterializations, publishedFormat.ID)
+	if input.IncusMaterialization == nil {
+		if ok && publishedMaterialization.TombstonedAt == nil {
+			return nil, catalog.ImageVariantFormat{}, fmt.Errorf(
+				"%w: incus materialization already exists for direct-only publication",
+				catalog.ErrConflict,
+			)
+		}
+
+		return nil, publishedFormat, nil
+	}
+	if !ok {
+		return nil, catalog.ImageVariantFormat{}, fmt.Errorf(
+			"%w: incus materialization cannot be added after image format publication",
+			catalog.ErrConflict,
+		)
+	}
+	if publishedMaterialization.TombstonedAt != nil {
+		return nil, catalog.ImageVariantFormat{}, fmt.Errorf(
+			"%w: incus materialization is tombstoned",
+			catalog.ErrConflict,
+		)
+	}
+	if !samePublishedIncusMaterialization(publishedMaterialization, *input.IncusMaterialization) {
+		return nil, catalog.ImageVariantFormat{}, fmt.Errorf(
+			"%w: incus materialization already exists with different content",
+			catalog.ErrConflict,
+		)
+	}
+
+	return nil, publishedFormat, nil
+}
+
+func findImageVariantFormat(
+	formats []catalog.ImageVariantFormat,
+	imageFormat catalog.ImageFormat,
+) (catalog.ImageVariantFormat, bool) {
+	for _, format := range formats {
+		if format.Format == imageFormat {
+			return format, true
+		}
+	}
+
+	return catalog.ImageVariantFormat{}, false
+}
+
+func findIncusMaterialization(
+	materializations []catalog.IncusMaterialization,
+	formatID catalog.ImageVariantFormatID,
+) (catalog.IncusMaterialization, bool) {
+	for _, materialization := range materializations {
+		if materialization.ImageFormatID == formatID {
+			return materialization, true
+		}
+	}
+
+	return catalog.IncusMaterialization{}, false
 }
 
 func (store *Store) releaseIdentityStatements(
@@ -271,14 +406,40 @@ func (store *Store) ensureReleaseVersionStatements(
 	)}, nil
 }
 
-func (store *Store) insertCASBlobStatements(
+func (store *Store) insertPublicationCASBlobStatements(
 	ctx context.Context,
-	artifacts []catalog.ImageArtifact,
+	input catalog.CompletePublicationInput,
 	createdAt time.Time,
 ) ([]statement, error) {
-	statements := make([]statement, 0, len(artifacts))
-	for _, artifact := range artifacts {
-		insertStatement, ok, insertErr := store.insertCASBlobStatement(ctx, artifact, createdAt)
+	blobs := []casBlobInput{{
+		digest:    input.Format.BlobDigest,
+		sizeBytes: input.Format.SizeBytes,
+		casPath:   input.Format.CASPath,
+	}}
+	if input.IncusMaterialization != nil {
+		blobs = append(blobs, casBlobInput{
+			digest:    input.IncusMaterialization.MetadataBlobDigest,
+			sizeBytes: input.IncusMaterialization.MetadataSizeBytes,
+			casPath:   input.IncusMaterialization.MetadataCASPath,
+		})
+	}
+
+	statements := make([]statement, 0, len(blobs))
+	seen := make(map[string]casBlobInput, len(blobs))
+	for _, blob := range blobs {
+		key := blob.digest.String()
+		previous, ok := seen[key]
+		if ok {
+			if previous.sizeBytes != blob.sizeBytes || previous.casPath != blob.casPath {
+				return nil, fmt.Errorf("%w: cas blob %q already has different metadata",
+					catalog.ErrConflict,
+					blob.digest,
+				)
+			}
+			continue
+		}
+		seen[key] = blob
+		insertStatement, ok, insertErr := store.insertCASBlobStatement(ctx, blob, createdAt)
 		if insertErr != nil {
 			return nil, insertErr
 		}
@@ -292,16 +453,16 @@ func (store *Store) insertCASBlobStatements(
 
 func (store *Store) insertCASBlobStatement(
 	ctx context.Context,
-	artifact catalog.ImageArtifact,
+	blob casBlobInput,
 	createdAt time.Time,
 ) (statement, bool, error) {
 	rows, err := store.client.query(ctx, `
 		SELECT size_bytes, cas_path
 		FROM cas_blobs
 		WHERE algorithm = ? AND digest = ?
-	`, cas.AlgorithmSHA256, artifact.BlobDigest.String())
+	`, cas.AlgorithmSHA256, blob.digest.String())
 	if err != nil {
-		return statement{}, false, fmt.Errorf("read cas blob %q: %w", artifact.BlobDigest, err)
+		return statement{}, false, fmt.Errorf("read cas blob %q: %w", blob.digest, err)
 	}
 	if len(rows) > 0 {
 		size, err := int64Value(rows[0], "size_bytes")
@@ -312,10 +473,10 @@ func (store *Store) insertCASBlobStatement(
 		if err != nil {
 			return statement{}, false, err
 		}
-		if size != artifact.SizeBytes || path != artifact.CASPath {
+		if size != blob.sizeBytes || path != blob.casPath {
 			return statement{}, false, fmt.Errorf("%w: cas blob %q already has different metadata",
 				catalog.ErrConflict,
-				artifact.BlobDigest,
+				blob.digest,
 			)
 		}
 
@@ -327,9 +488,9 @@ func (store *Store) insertCASBlobStatement(
 		VALUES (?, ?, ?, ?, ?)
 	`,
 		cas.AlgorithmSHA256,
-		artifact.BlobDigest.String(),
-		artifact.SizeBytes,
-		artifact.CASPath,
+		blob.digest.String(),
+		blob.sizeBytes,
+		blob.casPath,
 		formatTimestamp(createdAt),
 	), true, nil
 }
@@ -339,60 +500,81 @@ func insertPublishedImageVariantStatement(input catalog.CompletePublicationInput
 
 	return sqlStatement(`
 		INSERT INTO image_variants (
-			id, release_version_id, os, os_release, architecture, simplestreams_architecture,
-			variant, description, image_type, simplestreams_serial, simplestreams_product_key,
-			incus_fingerprint, published_at, created_at, updated_at
+			id, release_version_id, os, os_release, architecture, variant, description,
+			published_at, created_at, updated_at
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		variant.ID,
 		variant.ReleaseVersionID,
 		variant.Identity.OS,
 		sqlNullableString(variant.OSRelease),
 		variant.Identity.Architecture,
-		variant.SimplestreamsArchitecture,
 		variant.Identity.Variant,
 		sqlNullableString(variant.Description),
-		variant.ImageType,
-		variant.SimplestreamsSerial,
-		variant.SimplestreamsProductKey,
-		variant.IncusFingerprint,
 		formatTimestamp(input.CompletedAt),
 		formatTimestamp(input.CompletedAt),
 		formatTimestamp(input.CompletedAt),
 	)
 }
 
-func insertImageArtifactStatements(
-	variantID catalog.ImageVariantID,
-	artifacts []catalog.ImageArtifact,
-) []statement {
-	statements := make([]statement, 0, len(artifacts))
-	for _, artifact := range artifacts {
-		statements = append(statements, sqlStatement(`
-			INSERT INTO image_variant_artifacts (
-				image_variant_id, artifact_type, blob_algorithm, blob_digest, source_sha256,
-				simplestreams_item_name, simplestreams_ftype
-			)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-		`,
-			variantID,
-			artifact.Type,
-			cas.AlgorithmSHA256,
-			artifact.BlobDigest.String(),
-			artifact.SourceSHA256.String(),
-			artifact.SimplestreamsItemName,
-			artifact.SimplestreamsFType,
-		))
-	}
+func insertImageVariantFormatStatement(
+	format catalog.ImageVariantFormat,
+	publishedAt time.Time,
+) statement {
+	return sqlStatement(`
+		INSERT INTO image_variant_formats (
+			id, image_variant_id, format, blob_algorithm, blob_digest, source_sha256,
+			source_filename, published_at, created_at, updated_at
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`,
+		format.ID,
+		format.ImageVariantID,
+		format.Format,
+		cas.AlgorithmSHA256,
+		format.BlobDigest.String(),
+		format.SourceSHA256.String(),
+		format.SourceFilename,
+		formatTimestamp(publishedAt),
+		formatTimestamp(publishedAt),
+		formatTimestamp(publishedAt),
+	)
+}
 
-	return statements
+func insertIncusMaterializationStatement(
+	materialization catalog.IncusMaterialization,
+	publishedAt time.Time,
+) statement {
+	return sqlStatement(`
+		INSERT INTO incus_image_materializations (
+			id, image_format_id, metadata_blob_algorithm, metadata_blob_digest,
+			metadata_source_sha256, simplestreams_architecture, simplestreams_serial,
+			simplestreams_product_key, incus_fingerprint, published_at, created_at, updated_at
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`,
+		materialization.ID,
+		materialization.ImageFormatID,
+		cas.AlgorithmSHA256,
+		materialization.MetadataBlobDigest.String(),
+		materialization.MetadataSourceSHA256.String(),
+		materialization.SimplestreamsArchitecture,
+		materialization.SimplestreamsSerial,
+		materialization.SimplestreamsProductKey,
+		materialization.IncusFingerprint,
+		formatTimestamp(publishedAt),
+		formatTimestamp(publishedAt),
+		formatTimestamp(publishedAt),
+	)
 }
 
 func markJobPublishedStatement(
 	jobID catalog.JobID,
 	variantID catalog.ImageVariantID,
+	formatID catalog.ImageVariantFormatID,
 	identity catalog.VariantIdentity,
+	format catalog.ImageFormat,
 	completedAt time.Time,
 ) statement {
 	return sqlStatement(`
@@ -401,6 +583,7 @@ func markJobPublishedStatement(
 			state = ?,
 			progress_percent = 100,
 			image_variant_id = ?,
+			image_format_id = ?,
 			failure_message = NULL,
 			updated_at = ?,
 			finished_at = ?
@@ -410,10 +593,13 @@ func markJobPublishedStatement(
 			AND os = ?
 			AND architecture = ?
 			AND variant = ?
+			AND format = ?
 			AND (image_variant_id IS NULL OR image_variant_id = ?)
+			AND (image_format_id IS NULL OR image_format_id = ?)
 	`,
 		catalog.JobPublished,
 		variantID,
+		formatID,
 		formatTimestamp(completedAt),
 		formatTimestamp(completedAt),
 		jobID,
@@ -422,7 +608,9 @@ func markJobPublishedStatement(
 		identity.OS,
 		identity.Architecture,
 		identity.Variant,
+		format,
 		variantID,
+		formatID,
 	)
 }
 
@@ -446,48 +634,35 @@ func (store *Store) requirePublicationCompleted(ctx context.Context, result resu
 	return fmt.Errorf("%w: publication job %q preconditions changed", catalog.ErrConflict, jobID)
 }
 
-func samePublishedContent(existing catalog.ImageVariant, input catalog.CompletePublicationInput) bool {
-	return samePublishedVariantMetadata(existing, input.Variant) &&
-		samePublishedArtifactMetadata(existing.Artifacts, input.Artifacts)
-}
-
 func samePublishedVariantMetadata(existing catalog.ImageVariant, requested catalog.ImageVariant) bool {
 	return existing.ReleaseVersionID == requested.ReleaseVersionID &&
 		existing.Identity == requested.Identity &&
-		existing.SimplestreamsArchitecture == requested.SimplestreamsArchitecture &&
 		existing.OSRelease == requested.OSRelease &&
-		existing.Description == requested.Description &&
-		existing.ImageType == requested.ImageType &&
+		existing.Description == requested.Description
+}
+
+func samePublishedFormatMetadata(
+	existing catalog.ImageVariantFormat,
+	requested catalog.ImageVariantFormat,
+) bool {
+	return existing.Format == requested.Format &&
+		existing.BlobDigest == requested.BlobDigest &&
+		existing.SourceSHA256 == requested.SourceSHA256 &&
+		existing.SourceFilename == requested.SourceFilename &&
+		existing.SizeBytes == requested.SizeBytes &&
+		existing.CASPath == requested.CASPath
+}
+
+func samePublishedIncusMaterialization(
+	existing catalog.IncusMaterialization,
+	requested catalog.IncusMaterialization,
+) bool {
+	return existing.MetadataBlobDigest == requested.MetadataBlobDigest &&
+		existing.MetadataSourceSHA256 == requested.MetadataSourceSHA256 &&
+		existing.MetadataSizeBytes == requested.MetadataSizeBytes &&
+		existing.MetadataCASPath == requested.MetadataCASPath &&
+		existing.SimplestreamsArchitecture == requested.SimplestreamsArchitecture &&
 		existing.SimplestreamsSerial == requested.SimplestreamsSerial &&
 		existing.SimplestreamsProductKey == requested.SimplestreamsProductKey &&
 		existing.IncusFingerprint == requested.IncusFingerprint
-}
-
-func samePublishedArtifactMetadata(existing []catalog.ImageArtifact, requested []catalog.ImageArtifact) bool {
-	if len(existing) != len(requested) {
-		return false
-	}
-
-	existingByType := make(map[catalog.ArtifactType]catalog.ImageArtifact, len(existing))
-	for _, artifact := range existing {
-		existingByType[artifact.Type] = artifact
-	}
-	for _, artifact := range requested {
-		existingArtifact, ok := existingByType[artifact.Type]
-		if !ok || !sameArtifactMetadata(existingArtifact, artifact) {
-			return false
-		}
-	}
-
-	return true
-}
-
-func sameArtifactMetadata(existing catalog.ImageArtifact, requested catalog.ImageArtifact) bool {
-	return existing.Type == requested.Type &&
-		existing.BlobDigest == requested.BlobDigest &&
-		existing.SourceSHA256 == requested.SourceSHA256 &&
-		existing.SizeBytes == requested.SizeBytes &&
-		existing.CASPath == requested.CASPath &&
-		existing.SimplestreamsItemName == requested.SimplestreamsItemName &&
-		existing.SimplestreamsFType == requested.SimplestreamsFType
 }

@@ -5,14 +5,7 @@ import (
 	"time"
 )
 
-const (
-	// ImageTypeVirtualMachine is the only image type supported by v1.
-	ImageTypeVirtualMachine = "virtual-machine"
-
-	requiredSplitVMArtifactCount = 2
-)
-
-// ImageVariant describes a concrete immutable Incus image variant.
+// ImageVariant describes a logical immutable image variant.
 type ImageVariant struct {
 	// ID identifies the concrete image variant.
 	ID ImageVariantID
@@ -23,26 +16,11 @@ type ImageVariant struct {
 	// Identity is the immutable publisher-facing variant identity.
 	Identity VariantIdentity
 
-	// SimplestreamsArchitecture is the normalized architecture emitted to simplestreams.
-	SimplestreamsArchitecture string
-
 	// OSRelease is the optional operating system release value emitted to simplestreams.
 	OSRelease string
 
 	// Description is the optional image description.
 	Description string
-
-	// ImageType is the catalog image type.
-	ImageType string
-
-	// SimplestreamsSerial is the serial emitted to simplestreams.
-	SimplestreamsSerial string
-
-	// SimplestreamsProductKey is the product key emitted to simplestreams.
-	SimplestreamsProductKey string
-
-	// IncusFingerprint is the Incus fingerprint derived from image artifacts.
-	IncusFingerprint string
 
 	// PublishedAt is when the image variant became visible in the catalog.
 	PublishedAt time.Time
@@ -59,8 +37,11 @@ type ImageVariant struct {
 	// UpdatedAt is when the image variant record was last changed.
 	UpdatedAt time.Time
 
-	// Artifacts are the artifacts attached to the image variant.
-	Artifacts []ImageArtifact
+	// Formats are directly downloadable stored formats attached to the image variant.
+	Formats []ImageVariantFormat
+
+	// IncusMaterializations are Incus projections attached to stored formats.
+	IncusMaterializations []IncusMaterialization
 
 	// Aliases are current release-version aliases targeting the owning release version.
 	Aliases []Alias
@@ -76,21 +57,6 @@ func (variant ImageVariant) ValidateForPublication() error {
 	}
 	if err := variant.Identity.Validate(); err != nil {
 		return err
-	}
-	if variant.SimplestreamsArchitecture == "" {
-		return fmt.Errorf("%w: simplestreams architecture is required", ErrInvalid)
-	}
-	if variant.ImageType != ImageTypeVirtualMachine {
-		return fmt.Errorf("%w: invalid image type %q", ErrInvalid, variant.ImageType)
-	}
-	if variant.SimplestreamsSerial == "" {
-		return fmt.Errorf("%w: simplestreams serial is required", ErrInvalid)
-	}
-	if variant.SimplestreamsProductKey == "" {
-		return fmt.Errorf("%w: simplestreams product key is required", ErrInvalid)
-	}
-	if variant.IncusFingerprint == "" {
-		return fmt.Errorf("%w: incus fingerprint is required", ErrInvalid)
 	}
 
 	return nil
@@ -110,8 +76,11 @@ type CompletePublicationInput struct {
 	// Variant is the concrete image variant being published.
 	Variant ImageVariant
 
-	// Artifacts are the CAS-backed artifacts for the image variant.
-	Artifacts []ImageArtifact
+	// Format is the CAS-backed directly downloadable format for the image variant.
+	Format ImageVariantFormat
+
+	// IncusMaterialization is the optional Incus projection for the uploaded format.
+	IncusMaterialization *IncusMaterialization
 
 	// Aliases are release-version aliases to attach to the release version.
 	Aliases []AliasAssignment
@@ -146,43 +115,28 @@ func (input CompletePublicationInput) Validate() error {
 	if input.Variant.Identity.Version != input.ReleaseVersion.Version {
 		return fmt.Errorf("%w: variant version does not match release version", ErrInvalid)
 	}
-	if err := validatePublicationArtifacts(input.Artifacts); err != nil {
+	if err := input.Format.Validate(); err != nil {
 		return err
+	}
+	if input.Format.ImageVariantID != input.Variant.ID {
+		return fmt.Errorf("%w: image format must belong to image variant", ErrInvalid)
+	}
+	if input.IncusMaterialization != nil {
+		if input.Format.Format != ImageFormatQCOW2 {
+			return fmt.Errorf("%w: incus materialization requires qcow2 format", ErrInvalid)
+		}
+		if err := input.IncusMaterialization.Validate(); err != nil {
+			return err
+		}
+		if input.IncusMaterialization.ImageFormatID != input.Format.ID {
+			return fmt.Errorf("%w: incus materialization must belong to image format", ErrInvalid)
+		}
 	}
 	if err := validatePublicationAliases(input.Variant.Identity, input.Aliases); err != nil {
 		return err
 	}
 	if input.CompletedAt.IsZero() {
 		return fmt.Errorf("%w: completed at is required", ErrInvalid)
-	}
-
-	return nil
-}
-
-func validatePublicationArtifacts(artifacts []ImageArtifact) error {
-	if len(artifacts) != requiredSplitVMArtifactCount {
-		return fmt.Errorf("%w: split VM publication requires exactly two image artifacts", ErrInvalid)
-	}
-
-	artifactTypes := make(map[ArtifactType]struct{}, len(artifacts))
-	for _, artifact := range artifacts {
-		if err := artifact.Validate(); err != nil {
-			return err
-		}
-		if _, ok := artifactTypes[artifact.Type]; ok {
-			return fmt.Errorf("%w: duplicate image artifact type %q", ErrInvalid, artifact.Type)
-		}
-		artifactTypes[artifact.Type] = struct{}{}
-	}
-
-	return requireSplitVMArtifactTypes(artifactTypes)
-}
-
-func requireSplitVMArtifactTypes(artifactTypes map[ArtifactType]struct{}) error {
-	for _, artifactType := range []ArtifactType{ArtifactIncusMetadata, ArtifactRootDisk} {
-		if _, ok := artifactTypes[artifactType]; !ok {
-			return fmt.Errorf("%w: split VM publication requires artifact type %q", ErrInvalid, artifactType)
-		}
 	}
 
 	return nil
