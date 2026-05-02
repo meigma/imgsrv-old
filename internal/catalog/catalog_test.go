@@ -36,10 +36,10 @@ func TestSetPublicationJobStateInputValidateRejectsTerminalStates(t *testing.T) 
 	}
 }
 
-func TestArtifactTypeValidate(t *testing.T) {
-	require.NoError(t, ArtifactRootDisk.Validate())
+func TestImageFormatValidate(t *testing.T) {
+	require.NoError(t, ImageFormatQCOW2.Validate())
 
-	err := ArtifactType("manifest").Validate()
+	err := ImageFormat("iso").Validate()
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrInvalid)
 }
@@ -62,68 +62,51 @@ func TestCASPathForDigest(t *testing.T) {
 	assert.Equal(t, "cas/sha256/aa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", path)
 }
 
-func TestImageArtifactValidateRejectsMismatchedCASPath(t *testing.T) {
+func TestImageVariantFormatValidateRejectsMismatchedCASPath(t *testing.T) {
 	digest, err := cas.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	require.NoError(t, err)
 
-	err = ImageArtifact{
-		Type:                  ArtifactIncusMetadata,
-		BlobDigest:            digest,
-		SourceSHA256:          digest,
-		SizeBytes:             123,
-		CASPath:               "cas/sha256/bb/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-		SimplestreamsItemName: "incus.tar.xz",
-		SimplestreamsFType:    "incus.tar.xz",
+	err = ImageVariantFormat{
+		ID:             "fmt_01",
+		ImageVariantID: "img_01",
+		Format:         ImageFormatQCOW2,
+		BlobDigest:     digest,
+		SourceSHA256:   digest,
+		SourceFilename: "disk.qcow2",
+		SizeBytes:      123,
+		CASPath:        "cas/sha256/bb/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 	}.Validate()
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrInvalid)
 }
 
-func TestCompletePublicationInputValidateRequiresSplitVMArtifactSet(t *testing.T) {
+func TestIncusMaterializationValidateRejectsMismatchedMetadataCASPath(t *testing.T) {
 	digest, err := cas.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	require.NoError(t, err)
-	casPath, err := CASPathForDigest(digest)
-	require.NoError(t, err)
 
-	input := CompletePublicationInput{
-		JobID:          "job_01",
-		Release:        Release{ID: "rel_ubuntu", Name: "ubuntu"},
-		ReleaseVersion: ReleaseVersion{ID: "rv_ubuntu_1", ReleaseID: "rel_ubuntu", Version: "1"},
-		Variant: ImageVariant{
-			ID:               "img_01",
-			ReleaseVersionID: "rv_ubuntu_1",
-			Identity: VariantIdentity{
-				ReleaseName:  "ubuntu",
-				Version:      "1",
-				OS:           "linux",
-				Architecture: "x86_64",
-				Variant:      "default",
-			},
-			SimplestreamsArchitecture: "amd64",
-			ImageType:                 ImageTypeVirtualMachine,
-			SimplestreamsSerial:       "20260501_1",
-			SimplestreamsProductKey:   "imgsrv:ubuntu:1:amd64:default",
-			IncusFingerprint:          "fingerprint",
-		},
-		Artifacts: []ImageArtifact{
-			{
-				Type:                  ArtifactIncusMetadata,
-				BlobDigest:            digest,
-				SourceSHA256:          digest,
-				SizeBytes:             123,
-				CASPath:               casPath,
-				SimplestreamsItemName: "incus.tar.xz",
-				SimplestreamsFType:    "incus.tar.xz",
-			},
-		},
-		CompletedAt: time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC),
-	}
-
-	err = input.Validate()
+	err = IncusMaterialization{
+		ID:                        "incus_01",
+		ImageFormatID:             "fmt_01",
+		MetadataBlobDigest:        digest,
+		MetadataSourceSHA256:      digest,
+		MetadataSizeBytes:         123,
+		MetadataCASPath:           "cas/sha256/bb/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		SimplestreamsArchitecture: "amd64",
+		SimplestreamsSerial:       "20260501_1",
+		SimplestreamsProductKey:   "imgsrv:ubuntu:1:amd64:default",
+		IncusFingerprint:          "fingerprint",
+	}.Validate()
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrInvalid)
+}
+
+func TestCompletePublicationInputValidateAllowsDirectOnlyFormat(t *testing.T) {
+	input := testCompletePublicationInput(t)
+	input.IncusMaterialization = nil
+
+	require.NoError(t, input.Validate())
 }
 
 func TestCompletePublicationInputValidateRequiresVersionAlias(t *testing.T) {
@@ -160,34 +143,31 @@ func testCompletePublicationInput(t *testing.T) CompletePublicationInput {
 		Release:        Release{ID: "rel_ubuntu", Name: "ubuntu"},
 		ReleaseVersion: ReleaseVersion{ID: "rv_ubuntu_1", ReleaseID: "rel_ubuntu", Version: "1"},
 		Variant: ImageVariant{
-			ID:                        "img_01",
-			ReleaseVersionID:          "rv_ubuntu_1",
-			Identity:                  identity,
+			ID:               "img_01",
+			ReleaseVersionID: "rv_ubuntu_1",
+			Identity:         identity,
+		},
+		Format: ImageVariantFormat{
+			ID:             "fmt_01",
+			ImageVariantID: "img_01",
+			Format:         ImageFormatQCOW2,
+			BlobDigest:     rootDigest,
+			SourceSHA256:   rootDigest,
+			SourceFilename: "disk.qcow2",
+			SizeBytes:      456,
+			CASPath:        rootPath,
+		},
+		IncusMaterialization: &IncusMaterialization{
+			ID:                        "incus_01",
+			ImageFormatID:             "fmt_01",
+			MetadataBlobDigest:        metadataDigest,
+			MetadataSourceSHA256:      metadataDigest,
+			MetadataSizeBytes:         123,
+			MetadataCASPath:           metadataPath,
 			SimplestreamsArchitecture: "amd64",
-			ImageType:                 ImageTypeVirtualMachine,
 			SimplestreamsSerial:       "20260501_1",
 			SimplestreamsProductKey:   "imgsrv:ubuntu:1:amd64:default",
 			IncusFingerprint:          "fingerprint",
-		},
-		Artifacts: []ImageArtifact{
-			{
-				Type:                  ArtifactIncusMetadata,
-				BlobDigest:            metadataDigest,
-				SourceSHA256:          metadataDigest,
-				SizeBytes:             123,
-				CASPath:               metadataPath,
-				SimplestreamsItemName: "incus.tar.xz",
-				SimplestreamsFType:    "incus.tar.xz",
-			},
-			{
-				Type:                  ArtifactRootDisk,
-				BlobDigest:            rootDigest,
-				SourceSHA256:          rootDigest,
-				SizeBytes:             456,
-				CASPath:               rootPath,
-				SimplestreamsItemName: "disk.qcow2",
-				SimplestreamsFType:    "disk-kvm.img",
-			},
 		},
 		Aliases: []AliasAssignment{
 			{Name: identity.VersionAlias(), Type: AliasVersion, MovementID: "move_version"},

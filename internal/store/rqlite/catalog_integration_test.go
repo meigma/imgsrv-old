@@ -13,6 +13,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/catalog"
 	"github.com/meigma/imgsrv/internal/store/storetest"
 )
@@ -70,6 +71,32 @@ func TestCatalogRepositoryIntegration(t *testing.T) {
 				SET tombstoned_at = ?, tombstone_reason = ?
 				WHERE id = ?
 			`, formatTimestamp(testRqliteIntegrationTime()), "test tombstone", versionID)})
+			require.NoError(t, err)
+		},
+		TombstoneFormat: func(t *testing.T, repo catalog.Repository, formatID catalog.ImageVariantFormatID) {
+			t.Helper()
+
+			store := repo.(*Store)
+			_, err := store.client.execute(context.Background(), false, []statement{sqlStatement(`
+				UPDATE image_variant_formats
+				SET tombstoned_at = ?, tombstone_reason = ?
+				WHERE id = ?
+			`, formatTimestamp(testRqliteIntegrationTime()), "test tombstone", formatID)})
+			require.NoError(t, err)
+		},
+		TombstoneIncusMaterialization: func(
+			t *testing.T,
+			repo catalog.Repository,
+			materializationID catalog.IncusMaterializationID,
+		) {
+			t.Helper()
+
+			store := repo.(*Store)
+			_, err := store.client.execute(context.Background(), false, []statement{sqlStatement(`
+				UPDATE incus_image_materializations
+				SET tombstoned_at = ?, tombstone_reason = ?
+				WHERE id = ?
+			`, formatTimestamp(testRqliteIntegrationTime()), "test tombstone", materializationID)})
 			require.NoError(t, err)
 		},
 	})
@@ -143,7 +170,14 @@ func TestCompletePublicationBatchDoesNotPublishTerminalJob(t *testing.T) {
 	statements := append(identityStatements, insertPublishedImageVariantStatement(input))
 	statements = append(
 		statements,
-		markJobPublishedStatement(input.JobID, input.Variant.ID, input.Variant.Identity, input.CompletedAt),
+		markJobPublishedStatement(
+			input.JobID,
+			input.Variant.ID,
+			input.Format.ID,
+			input.Variant.Identity,
+			input.Format.Format,
+			input.CompletedAt,
+		),
 	)
 	_, err = store.client.execute(ctx, true, statements)
 
@@ -275,6 +309,17 @@ func testRqliteCompletePublicationInput(
 	variantID catalog.ImageVariantID,
 	identity catalog.VariantIdentity,
 ) catalog.CompletePublicationInput {
+	metadataDigest := mustRqliteDigest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	diskDigest := mustRqliteDigest("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	metadataPath, err := catalog.CASPathForDigest(metadataDigest)
+	if err != nil {
+		panic(err)
+	}
+	diskPath, err := catalog.CASPathForDigest(diskDigest)
+	if err != nil {
+		panic(err)
+	}
+	formatID := catalog.ImageVariantFormatID("fmt_" + string(variantID))
 	release := catalog.Release{
 		ID:          "rel_ubuntu_base",
 		Name:        "ubuntu-base",
@@ -292,13 +337,30 @@ func testRqliteCompletePublicationInput(
 		Release:        release,
 		ReleaseVersion: releaseVersion,
 		Variant: catalog.ImageVariant{
-			ID:                        variantID,
-			ReleaseVersionID:          releaseVersion.ID,
-			Identity:                  identity,
+			ID:               variantID,
+			ReleaseVersionID: releaseVersion.ID,
+			Identity:         identity,
+			OSRelease:        "noble",
+			Description:      "Ubuntu Noble base VM image",
+		},
+		Format: catalog.ImageVariantFormat{
+			ID:             formatID,
+			ImageVariantID: variantID,
+			Format:         catalog.ImageFormatQCOW2,
+			BlobDigest:     diskDigest,
+			SourceSHA256:   diskDigest,
+			SourceFilename: "disk.qcow2",
+			SizeBytes:      456,
+			CASPath:        diskPath,
+		},
+		IncusMaterialization: &catalog.IncusMaterialization{
+			ID:                        catalog.IncusMaterializationID("incus_" + string(variantID)),
+			ImageFormatID:             formatID,
+			MetadataBlobDigest:        metadataDigest,
+			MetadataSourceSHA256:      metadataDigest,
+			MetadataSizeBytes:         123,
+			MetadataCASPath:           metadataPath,
 			SimplestreamsArchitecture: "amd64",
-			OSRelease:                 "noble",
-			Description:               "Ubuntu Noble base VM image",
-			ImageType:                 catalog.ImageTypeVirtualMachine,
 			SimplestreamsSerial:       "20260430_1",
 			SimplestreamsProductKey:   "imgsrv:ubuntu-base:" + identity.Version + ":amd64:default",
 			IncusFingerprint:          "fingerprint-" + string(variantID),
@@ -342,10 +404,10 @@ func insertRqlitePublicationJob(
 
 	_, err := store.client.execute(context.Background(), false, []statement{sqlStatement(`
 		INSERT INTO publication_jobs (
-			id, state, progress_percent, release_name, version, os, architecture, variant, staging_path,
+			id, state, progress_percent, release_name, version, os, architecture, variant, format, staging_path,
 			publish_metadata_json, created_at, updated_at
 		)
-		VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, '{}', ?, ?)
+		VALUES (?, ?, 0, ?, ?, ?, ?, ?, 'qcow2', ?, '{}', ?, ?)
 	`,
 		jobID,
 		state,
@@ -359,6 +421,15 @@ func insertRqlitePublicationJob(
 		formatTimestamp(testRqliteIntegrationTime()),
 	)})
 	require.NoError(t, err)
+}
+
+func mustRqliteDigest(value string) cas.Digest {
+	digest, err := cas.ParseSHA256Digest(value)
+	if err != nil {
+		panic(err)
+	}
+
+	return digest
 }
 
 func insertRqliteAlias(

@@ -32,6 +32,12 @@ type Harness struct {
 
 	// TombstoneReleaseVersion tombstones a release version through provider-specific SQL.
 	TombstoneReleaseVersion func(*testing.T, catalog.Repository, catalog.ReleaseVersionID)
+
+	// TombstoneFormat tombstones an image format through provider-specific SQL.
+	TombstoneFormat func(*testing.T, catalog.Repository, catalog.ImageVariantFormatID)
+
+	// TombstoneIncusMaterialization tombstones an Incus materialization through provider-specific SQL.
+	TombstoneIncusMaterialization func(*testing.T, catalog.Repository, catalog.IncusMaterializationID)
 }
 
 // RunCatalogRepositorySuite runs the shared catalog repository integration suite.
@@ -60,24 +66,24 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		require.NoError(t, err)
 	})
 
-	t.Run("jobs record artifacts and terminal state", func(t *testing.T) {
+	t.Run("jobs record uploads and terminal state", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()
 		job := createCatalogJob(t, repo, "job_progress", testIdentity("2026.04.30-1", "x86_64"))
 		startedAt := testTime().Add(time.Minute)
 
-		artifact, err := repo.RecordJobArtifact(ctx, catalog.RecordJobArtifactInput{
+		upload, err := repo.RecordJobUpload(ctx, catalog.RecordJobUploadInput{
 			JobID: job.ID,
-			Artifact: catalog.JobArtifact{
-				Type:           catalog.ArtifactIncusMetadata,
-				SourceFilename: "incus.tar.xz",
-				StagingPath:    "staging/jobs/job_progress/incus.tar.xz",
-				SourceSHA256:   mustCatalogDigest(t, "metadata"),
-				SizeBytes:      123,
+			Upload: catalog.JobUpload{
+				Format:         catalog.ImageFormatQCOW2,
+				SourceFilename: "disk.qcow2",
+				StagingPath:    "staging/jobs/job_progress/disk.qcow2",
+				SourceSHA256:   mustCatalogDigest(t, "disk"),
+				SizeBytes:      456,
 			},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, catalog.ArtifactIncusMetadata, artifact.Type)
+		assert.Equal(t, catalog.ImageFormatQCOW2, upload.Format)
 
 		updated, err := repo.SetPublicationJobState(ctx, catalog.SetPublicationJobStateInput{
 			ID:              job.ID,
@@ -91,7 +97,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		assert.Equal(t, 25, updated.ProgressPercent)
 		require.NotNil(t, updated.StartedAt)
 		assert.True(t, updated.StartedAt.Equal(startedAt))
-		require.Len(t, updated.Artifacts, 1)
+		require.Len(t, updated.Uploads, 1)
 
 		failedAt := testTime().Add(2 * time.Minute)
 		failed, err := repo.FailPublicationJob(ctx, catalog.FailPublicationJobInput{
@@ -118,7 +124,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		require.Error(t, err)
 		require.ErrorIs(t, err, catalog.ErrNotFound)
 
-		_, err = repo.RecordJobArtifact(ctx, testRecordJobArtifactInput(t, "missing_job"))
+		_, err = repo.RecordJobUpload(ctx, testRecordJobUploadInput(t, "missing_job"))
 		require.Error(t, err)
 		require.ErrorIs(t, err, catalog.ErrNotFound)
 	})
@@ -165,7 +171,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		assert.Equal(t, validating.ID, jobs[1].ID)
 	})
 
-	t.Run("terminal jobs cannot be rewound or receive artifacts", func(t *testing.T) {
+	t.Run("terminal jobs cannot be rewound or receive uploads", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()
 		published := createCatalogJob(t, repo, "job_published_terminal", testIdentity("2026.04.30-1", "x86_64"))
@@ -190,7 +196,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		require.Error(t, err)
 		require.ErrorIs(t, err, catalog.ErrConflict)
 
-		_, err = repo.RecordJobArtifact(ctx, testRecordJobArtifactInput(t, published.ID))
+		_, err = repo.RecordJobUpload(ctx, testRecordJobUploadInput(t, published.ID))
 		require.Error(t, err)
 		require.ErrorIs(t, err, catalog.ErrConflict)
 	})
@@ -208,7 +214,9 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		assert.Equal(t, catalog.ImageVariantID("img_publish"), variant.ID)
 		assert.Equal(t, identity, variant.Identity)
 		assert.Equal(t, input.ReleaseVersion.ID, variant.ReleaseVersionID)
-		require.Len(t, variant.Artifacts, 2)
+		require.Len(t, variant.Formats, 1)
+		assert.Equal(t, catalog.ImageFormatQCOW2, variant.Formats[0].Format)
+		require.Len(t, variant.IncusMaterializations, 1)
 		require.Len(t, variant.Aliases, 2)
 		assert.ElementsMatch(t, []string{"ubuntu-base/2026.04.30-1", "ubuntu-base/stable"}, aliasNames(variant.Aliases))
 
@@ -216,10 +224,60 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		require.NoError(t, err)
 		assert.Equal(t, catalog.JobPublished, job.State)
 		assert.Equal(t, catalog.ImageVariantID("img_publish"), job.ImageVariantID)
+		assert.Equal(t, input.Format.ID, job.ImageFormatID)
 		assert.Equal(t, 100, job.ProgressPercent)
 
 		assert.Equal(t, input.ReleaseVersion.ID, harness.AliasTarget(t, repo, "stable"))
 		assert.Equal(t, 2, harness.AliasMovementCount(t, repo))
+
+		projections, err := repo.ListPublishedProjectionImages(ctx)
+		require.NoError(t, err)
+		require.Len(t, projections, 1)
+		projection := projections[0]
+		assert.Equal(t, variant.ID, projection.Image.ID)
+		assert.Equal(t, variant.Formats[0].ID, projection.Format.ID)
+		assert.Equal(t, variant.IncusMaterializations[0].ID, projection.IncusMaterialization.ID)
+		assert.ElementsMatch(t, aliasNames(variant.Aliases), aliasNames(projection.Aliases))
+		require.Len(t, projection.Image.Formats, 1)
+		assert.Equal(t, projection.Format.ID, projection.Image.Formats[0].ID)
+		require.Len(t, projection.Image.IncusMaterializations, 1)
+		assert.Equal(t, projection.IncusMaterialization.ID, projection.Image.IncusMaterializations[0].ID)
+		assert.Empty(t, projection.Image.Aliases)
+	})
+
+	t.Run("qcow2-only publication creates downloadable format without Incus projection", func(t *testing.T) {
+		repo := harness.NewRepository(t)
+		ctx := context.Background()
+		identity := testIdentity("2026.04.30-direct", "x86_64")
+		createCatalogJob(t, repo, "job_direct", identity)
+		input := testCompletePublicationInput(t, "job_direct", "img_direct", identity, "direct")
+		input.IncusMaterialization = nil
+
+		variant, err := repo.CompletePublication(ctx, input)
+
+		require.NoError(t, err)
+		require.Len(t, variant.Formats, 1)
+		assert.Equal(t, catalog.ImageFormatQCOW2, variant.Formats[0].Format)
+		assert.Empty(t, variant.IncusMaterializations)
+
+		projections, err := repo.ListPublishedProjectionImages(ctx)
+		require.NoError(t, err)
+		assert.Empty(t, projections)
+
+		createCatalogJob(t, repo, "job_direct_retry", identity)
+		retry := input
+		retry.JobID = "job_direct_retry"
+		retry.CompletedAt = input.CompletedAt.Add(time.Minute)
+		retried, err := repo.CompletePublication(ctx, retry)
+		require.NoError(t, err)
+		assert.Equal(t, variant.ID, retried.ID)
+		assert.Empty(t, retried.IncusMaterializations)
+
+		createCatalogJob(t, repo, "job_direct_materialize", identity)
+		materialize := testCompletePublicationInput(t, "job_direct_materialize", "img_direct", identity, "direct")
+		_, err = repo.CompletePublication(ctx, materialize)
+		require.Error(t, err)
+		require.ErrorIs(t, err, catalog.ErrConflict)
 	})
 
 	t.Run("same logical version accepts another architecture variant", func(t *testing.T) {
@@ -247,7 +305,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		)
 	})
 
-	t.Run("complete publication is idempotent for identical variant metadata and artifacts", func(t *testing.T) {
+	t.Run("complete publication is idempotent for identical variant metadata and qcow2 format", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()
 		identity := testIdentity("2026.04.30-1", "x86_64")
@@ -259,7 +317,6 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		createCatalogJob(t, repo, "job_publish_retry", identity)
 		retry := input
 		retry.JobID = "job_publish_retry"
-		retry.Variant.ID = "img_publish_retry"
 		retry.CompletedAt = input.CompletedAt.Add(time.Minute)
 
 		variant, err := repo.CompletePublication(ctx, retry)
@@ -290,6 +347,47 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 						context.Background(),
 						testCompletePublicationInput(t, "job_conflict", "img_conflict", identity, "different"),
 					)
+					require.Error(t, err)
+					assert.ErrorIs(t, err, catalog.ErrConflict)
+				},
+			},
+			{
+				name: "direct-only retry of incus-materialized format",
+				run: func(t *testing.T, repo catalog.Repository) {
+					identity := testIdentity("2026.04.30-1", "x86_64")
+					createCatalogJob(t, repo, "job_original", identity)
+					original := testCompletePublicationInput(t, "job_original", "img_original", identity, "original")
+					_, err := repo.CompletePublication(context.Background(), original)
+					require.NoError(t, err)
+					createCatalogJob(t, repo, "job_direct_conflict", identity)
+					directOnly := original
+					directOnly.JobID = "job_direct_conflict"
+					directOnly.IncusMaterialization = nil
+
+					_, err = repo.CompletePublication(context.Background(), directOnly)
+
+					require.Error(t, err)
+					assert.ErrorIs(t, err, catalog.ErrConflict)
+				},
+			},
+			{
+				name: "duplicate cas digest with conflicting metadata",
+				run: func(t *testing.T, repo catalog.Repository) {
+					identity := testIdentity("2026.04.30-1", "x86_64")
+					createCatalogJob(t, repo, "job_duplicate_cas", identity)
+					input := testCompletePublicationInput(
+						t,
+						"job_duplicate_cas",
+						"img_duplicate_cas",
+						identity,
+						"duplicate_cas",
+					)
+					input.IncusMaterialization.MetadataBlobDigest = input.Format.BlobDigest
+					input.IncusMaterialization.MetadataCASPath = input.Format.CASPath
+					input.IncusMaterialization.MetadataSizeBytes = input.Format.SizeBytes + 1
+
+					_, err := repo.CompletePublication(context.Background(), input)
+
 					require.Error(t, err)
 					assert.ErrorIs(t, err, catalog.ErrConflict)
 				},
@@ -431,7 +529,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		}
 	})
 
-	t.Run("projection hides tombstoned variants and release versions", func(t *testing.T) {
+	t.Run("projection hides tombstoned variants, formats, materializations, and release versions", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()
 		visible := publishVariant(
@@ -458,8 +556,26 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 			testIdentity("2026.04.30-3", "x86_64"),
 			"tombstoned_version",
 		)
+		tombstonedFormat := publishVariant(
+			t,
+			repo,
+			"job_tombstoned_format",
+			"img_tombstoned_format",
+			testIdentity("2026.04.30-4", "x86_64"),
+			"tombstoned_format",
+		)
+		tombstonedMaterialization := publishVariant(
+			t,
+			repo,
+			"job_tombstoned_materialization",
+			"img_tombstoned_materialization",
+			testIdentity("2026.04.30-5", "x86_64"),
+			"tombstoned_materialization",
+		)
 		harness.TombstoneVariant(t, repo, tombstonedVariant.ID)
 		harness.TombstoneReleaseVersion(t, repo, tombstonedVersion.ReleaseVersionID)
+		harness.TombstoneFormat(t, repo, tombstonedFormat.Formats[0].ID)
+		harness.TombstoneIncusMaterialization(t, repo, tombstonedMaterialization.IncusMaterializations[0].ID)
 
 		projections, err := repo.ListPublishedProjectionImages(ctx)
 
@@ -507,19 +623,20 @@ func testCreateJobInput(id catalog.JobID, identity catalog.VariantIdentity) cata
 	return catalog.CreatePublicationJobInput{
 		ID:                  id,
 		Identity:            identity,
+		Format:              catalog.ImageFormatQCOW2,
 		StagingPath:         "staging/jobs/" + string(id),
 		PublishMetadataJSON: `{"release":"ubuntu-base"}`,
 		CreatedAt:           testTime(),
 	}
 }
 
-func testRecordJobArtifactInput(t *testing.T, jobID catalog.JobID) catalog.RecordJobArtifactInput {
+func testRecordJobUploadInput(t *testing.T, jobID catalog.JobID) catalog.RecordJobUploadInput {
 	t.Helper()
 
-	return catalog.RecordJobArtifactInput{
+	return catalog.RecordJobUploadInput{
 		JobID: jobID,
-		Artifact: catalog.JobArtifact{
-			Type:           catalog.ArtifactRootDisk,
+		Upload: catalog.JobUpload{
+			Format:         catalog.ImageFormatQCOW2,
 			SourceFilename: "disk.qcow2",
 			StagingPath:    "staging/jobs/" + string(jobID) + "/disk.qcow2",
 			SourceSHA256:   mustCatalogDigest(t, "disk"),
@@ -575,36 +692,33 @@ func testCompletePublicationInput(
 		Release:        release,
 		ReleaseVersion: releaseVersion,
 		Variant: catalog.ImageVariant{
-			ID:                        variantID,
-			ReleaseVersionID:          releaseVersion.ID,
-			Identity:                  identity,
+			ID:               variantID,
+			ReleaseVersionID: releaseVersion.ID,
+			Identity:         identity,
+			OSRelease:        "noble",
+			Description:      "Ubuntu Noble base VM image",
+		},
+		Format: catalog.ImageVariantFormat{
+			ID:             catalog.ImageVariantFormatID("fmt_" + stableKey(seed)),
+			ImageVariantID: variantID,
+			Format:         catalog.ImageFormatQCOW2,
+			BlobDigest:     diskDigest,
+			SourceSHA256:   diskDigest,
+			SourceFilename: "disk.qcow2",
+			SizeBytes:      456,
+			CASPath:        diskPath,
+		},
+		IncusMaterialization: &catalog.IncusMaterialization{
+			ID:                        catalog.IncusMaterializationID("incus_" + stableKey(seed)),
+			ImageFormatID:             catalog.ImageVariantFormatID("fmt_" + stableKey(seed)),
+			MetadataBlobDigest:        metadataDigest,
+			MetadataSourceSHA256:      metadataDigest,
+			MetadataSizeBytes:         123,
+			MetadataCASPath:           metadataPath,
 			SimplestreamsArchitecture: simplestreamsArchitecture(identity.Architecture),
-			OSRelease:                 "noble",
-			Description:               "Ubuntu Noble base VM image",
-			ImageType:                 catalog.ImageTypeVirtualMachine,
 			SimplestreamsSerial:       "20260430_1",
 			SimplestreamsProductKey:   productKey(identity),
 			IncusFingerprint:          mustFingerprint(t, seed),
-		},
-		Artifacts: []catalog.ImageArtifact{
-			{
-				Type:                  catalog.ArtifactIncusMetadata,
-				BlobDigest:            metadataDigest,
-				SourceSHA256:          metadataDigest,
-				SizeBytes:             123,
-				CASPath:               metadataPath,
-				SimplestreamsItemName: "incus.tar.xz",
-				SimplestreamsFType:    "incus.tar.xz",
-			},
-			{
-				Type:                  catalog.ArtifactRootDisk,
-				BlobDigest:            diskDigest,
-				SourceSHA256:          diskDigest,
-				SizeBytes:             456,
-				CASPath:               diskPath,
-				SimplestreamsItemName: "disk.qcow2",
-				SimplestreamsFType:    "disk-kvm.img",
-			},
 		},
 		Aliases: []catalog.AliasAssignment{
 			{Name: identity.VersionAlias(), Type: catalog.AliasVersion, MovementID: "move_" + seed + "_version"},

@@ -1,31 +1,30 @@
 ---
 title: Publishing Architecture
-description: The write-side architecture for accepting, validating, and publishing Incus images.
+description: The write-side architecture for accepting, validating, and publishing image formats.
 ---
 
 # Publishing Architecture
 
-The publishing side of `imgsvr` accepts authenticated Incus image uploads and
+The publishing side of `imgsvr` accepts authenticated image format uploads and
 turns them into immutable release versions and concrete image variants.
-Publishing is intentionally narrow: the service accepts Incus image inputs,
-records durable publication state, stores image artifacts, and exposes only
-published records through the read projection.
+Publishing is intentionally narrow: the service accepts one supported format
+today, records durable publication state, stores the uploaded format, optionally
+materializes it for Incus, and exposes only published records through read
+projections.
 
 The write API is separate from the simplestreams read interface. Publishers use
 `/api/...`; Incus clients consume `/streams/v1/...` and `/cas/...`.
 
 ## Upload Contract
 
-V1 publishing accepts split Incus VM image inputs:
+V1 publishing accepts one stored image format:
 
 - structured publish metadata
-- an Incus metadata tarball, emitted as `incus.tar.xz`
-- a qcow2 root disk, emitted as `disk.qcow2` with simplestreams file type
-  `disk-kvm.img`
+- a `qcow2` upload
 
 The upload metadata is a product-owned input contract, not the simplestreams
 schema. `imgsvr` uses it as the source model for validation, catalog records,
-and generated simplestreams metadata.
+generated Incus metadata, and generated simplestreams metadata when requested.
 
 Required identity fields are:
 
@@ -43,22 +42,24 @@ immutable identity tuple.
 V1 does not accept unified Incus image archives. Incus supports unified images as
 a single tarball, usually `*.tar.xz`, containing metadata, the root filesystem or
 VM root disk, and optional templates. Incus can import that format and uses it
-internally when publishing images, but `imgsvr` starts with split VM inputs
-because they map directly to the simplestreams metadata tarball and root disk
-items that the service publishes.
+internally when publishing images, but `imgsvr` starts with direct `qcow2`
+uploads plus generated metadata because that keeps the catalog format model
+small while still allowing an Incus/simple-streams materialization.
 
 Unified archive support can be added later as a separate input adapter. It should
 not change the catalog identity model or publication invariant.
 
 ## Metadata Responsibility
 
-Publishers provide the Incus metadata tarball. `imgsvr` validates and publishes
-that metadata, but it does not generate Incus metadata from a bare qcow2 disk in
-v1.
+Publishers provide structured image metadata. `imgsvr` generates the Incus
+metadata tarball only when the publisher requests an Incus materialization.
+Publishing a `qcow2` with no materializations creates a directly downloadable
+format and does not make the image visible to Incus.
 
 Keeping metadata authoring outside `imgsvr` preserves the service boundary:
-`imgsvr` is an image publishing service, not an image-building or image-authoring
-tool.
+`imgsvr` is an image publishing service, not an image-building tool. Generated
+Incus metadata is a publication materialization derived from publisher metadata,
+not a separate uploaded artifact in v1.
 
 ## Write API
 
@@ -76,8 +77,8 @@ It does not hold the request open while validation, hashing, fingerprint
 calculation, CAS promotion, and catalog publication run.
 
 `GET /api/images/{image_variant_id}` returns the concrete image variant, release
-version alias state, artifact URLs, digests, the Incus fingerprint, and the
-latest publication job state.
+version alias state, format URLs, digests, optional materialization state, and
+the latest publication job state.
 
 `GET /api/jobs/{job_id}` returns publication progress and failure details.
 
@@ -105,12 +106,15 @@ The publication flow is:
 
 1. Validate publish metadata and image files.
 2. Write uploaded files under a staging path.
-3. Compute artifact digests and the Incus image fingerprint.
-4. Store finalized blobs in CAS.
-5. Create or find the release and release version, insert or reuse the concrete
-   image variant, apply release-version aliases, and update the job in one
+3. Compute the uploaded format digest.
+4. If requested, generate the Incus metadata blob and compute the Incus
+   fingerprint from metadata plus `qcow2` bytes.
+5. Store finalized blobs in CAS.
+6. Create or find the release and release version, insert or reuse the concrete
+   image variant and format, insert the optional Incus materialization, apply
+   release-version aliases, and update the job in one
    SQLite transaction.
-6. Mark the job `published`.
+7. Mark the job `published`.
 
 Only `published` records may appear in generated simplestreams responses. If any
 step fails, the previous published catalog remains intact and the job is marked
@@ -119,14 +123,21 @@ manual cleanup is appropriate.
 
 ## Idempotency And Conflicts
 
-The tuple `(release_name, version, os, architecture, variant)` identifies one
-immutable concrete image variant. The pair `(release_name, version)` identifies
-the logical release version that can carry multiple concrete variants.
+The tuple `(release_name, version, os, architecture, variant, format)`
+identifies one active publication job. The tuple without `format` identifies the
+logical image variant. The pair `(release_name, version)` identifies the logical
+release version that can carry multiple concrete variants.
 
 Uploading the same concrete tuple with the same content should be idempotent and
 return the existing variant or job record. Uploading the same tuple with
 different content returns `409 Conflict`. Uploading another architecture for the
 same release version is allowed.
+
+Incus materialization is optional at publication time. An omitted or empty
+materialization request means direct-download only. If an Incus materialization
+already exists for the stored format, publishing the same generated metadata and
+fingerprint is idempotent; different generated materialization content is a
+conflict.
 
 The publisher-facing `architecture` value may use operator terms such as
 `x86_64`; `imgsvr` normalizes it when generating simplestreams output, such as
@@ -155,8 +166,8 @@ The service must not accept caller-selected output paths. Upload size and format
 validation happens before publication work proceeds far enough to affect the
 published catalog.
 
-The write API records source digests and derived artifact digests so later
-responses can explain what was accepted and what was published.
+The write API records source digests and derived format/materialization digests
+so later responses can explain what was accepted and what was published.
 
 ## Open Questions
 

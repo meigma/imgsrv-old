@@ -64,6 +64,9 @@ type PublicationJob struct {
 	// Identity is the image variant identity being published.
 	Identity VariantIdentity
 
+	// Format is the directly downloadable image format being published.
+	Format ImageFormat
+
 	// StagingPath is the service-owned staging directory or file path for this job.
 	StagingPath string
 
@@ -72,6 +75,9 @@ type PublicationJob struct {
 
 	// ImageVariantID is set after the job publishes an image variant.
 	ImageVariantID ImageVariantID
+
+	// ImageFormatID is set after the job publishes an image format.
+	ImageFormatID ImageVariantFormatID
 
 	// FailureMessage explains why a failed job stopped.
 	FailureMessage string
@@ -88,8 +94,8 @@ type PublicationJob struct {
 	// FinishedAt is when processing finished, if known.
 	FinishedAt *time.Time
 
-	// Artifacts are staged artifacts recorded for the job.
-	Artifacts []JobArtifact
+	// Uploads are staged format uploads recorded for the job.
+	Uploads []JobUpload
 }
 
 // CreatePublicationJobInput creates a durable received publication job.
@@ -99,6 +105,9 @@ type CreatePublicationJobInput struct {
 
 	// Identity is the image variant identity being published.
 	Identity VariantIdentity
+
+	// Format is the directly downloadable image format being published.
+	Format ImageFormat
 
 	// StagingPath is the service-owned staging path for this job.
 	StagingPath string
@@ -116,6 +125,9 @@ func (input CreatePublicationJobInput) Validate() error {
 		return err
 	}
 	if err := input.Identity.Validate(); err != nil {
+		return err
+	}
+	if err := input.Format.Validate(); err != nil {
 		return err
 	}
 	if input.StagingPath == "" {

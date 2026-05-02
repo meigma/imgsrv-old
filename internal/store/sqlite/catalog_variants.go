@@ -13,11 +13,9 @@ import (
 const imageVariantColumns = `
 	image_variants.id, releases.id, releases.name, release_versions.id, release_versions.version,
 	image_variants.os, image_variants.os_release, image_variants.architecture,
-	image_variants.simplestreams_architecture, image_variants.variant, image_variants.description,
-	image_variants.image_type, image_variants.simplestreams_serial,
-	image_variants.simplestreams_product_key, image_variants.incus_fingerprint,
-	image_variants.published_at, image_variants.tombstoned_at, image_variants.tombstone_reason,
-	image_variants.created_at, image_variants.updated_at
+	image_variants.variant, image_variants.description, image_variants.published_at,
+	image_variants.tombstoned_at, image_variants.tombstone_reason, image_variants.created_at,
+	image_variants.updated_at
 `
 
 const imageVariantSelect = `
@@ -69,11 +67,17 @@ func getImageVariant(ctx context.Context, q queryer, predicate string, args ...a
 		return catalog.ImageVariant{}, mapNotFound(err, "image variant")
 	}
 
-	artifacts, err := listImageArtifacts(ctx, q, variant.ID)
+	formats, err := listImageFormats(ctx, q, variant.ID)
 	if err != nil {
 		return catalog.ImageVariant{}, err
 	}
-	variant.Artifacts = artifacts
+	variant.Formats = formats
+
+	materializations, err := listIncusMaterializationsForVariant(ctx, q, variant.ID)
+	if err != nil {
+		return catalog.ImageVariant{}, err
+	}
+	variant.IncusMaterializations = materializations
 
 	aliases, err := listAliasesForReleaseVersion(
 		ctx,
@@ -110,13 +114,8 @@ func scanImageVariant(scanner rowScanner) (catalog.ImageVariant, catalog.Release
 		&variant.Identity.OS,
 		&osRelease,
 		&variant.Identity.Architecture,
-		&variant.SimplestreamsArchitecture,
 		&variant.Identity.Variant,
 		&description,
-		&variant.ImageType,
-		&variant.SimplestreamsSerial,
-		&variant.SimplestreamsProductKey,
-		&variant.IncusFingerprint,
 		&publishedAt,
 		&tombstonedAt,
 		&tombstoneReason,
@@ -154,77 +153,226 @@ func scanImageVariant(scanner rowScanner) (catalog.ImageVariant, catalog.Release
 	return variant, releaseID, nil
 }
 
-func listImageArtifacts(
+func listImageFormats(
 	ctx context.Context,
 	q queryer,
 	variantID catalog.ImageVariantID,
-) ([]catalog.ImageArtifact, error) {
+) ([]catalog.ImageVariantFormat, error) {
 	rows, err := q.QueryContext(ctx, `
 		SELECT
-			image_variant_artifacts.artifact_type,
-			image_variant_artifacts.blob_digest,
-			image_variant_artifacts.source_sha256,
+			image_variant_formats.id,
+			image_variant_formats.image_variant_id,
+			image_variant_formats.format,
+			image_variant_formats.blob_digest,
+			image_variant_formats.source_sha256,
+			image_variant_formats.source_filename,
 			cas_blobs.size_bytes,
 			cas_blobs.cas_path,
-			image_variant_artifacts.simplestreams_item_name,
-			image_variant_artifacts.simplestreams_ftype
-		FROM image_variant_artifacts
+			image_variant_formats.published_at,
+			image_variant_formats.tombstoned_at,
+			image_variant_formats.tombstone_reason,
+			image_variant_formats.created_at,
+			image_variant_formats.updated_at
+		FROM image_variant_formats
 		JOIN cas_blobs
-			ON cas_blobs.algorithm = image_variant_artifacts.blob_algorithm
-			AND cas_blobs.digest = image_variant_artifacts.blob_digest
-		WHERE image_variant_artifacts.image_variant_id = ?
-		ORDER BY image_variant_artifacts.artifact_type
+			ON cas_blobs.algorithm = image_variant_formats.blob_algorithm
+			AND cas_blobs.digest = image_variant_formats.blob_digest
+		WHERE image_variant_formats.image_variant_id = ?
+		ORDER BY image_variant_formats.format
 	`, variantID)
 	if err != nil {
-		return nil, fmt.Errorf("list image artifacts: %w", err)
+		return nil, fmt.Errorf("list image formats: %w", err)
 	}
 	defer rows.Close()
 
-	var artifacts []catalog.ImageArtifact
+	var formats []catalog.ImageVariantFormat
 	for rows.Next() {
-		artifact, err := scanImageArtifact(rows)
+		format, err := scanImageFormat(rows)
 		if err != nil {
 			return nil, err
 		}
-		artifacts = append(artifacts, artifact)
+		formats = append(formats, format)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list image artifacts: %w", err)
+		return nil, fmt.Errorf("list image formats: %w", err)
 	}
 
-	return artifacts, nil
+	return formats, nil
 }
 
-func scanImageArtifact(scanner rowScanner) (catalog.ImageArtifact, error) {
-	var artifact catalog.ImageArtifact
+func scanImageFormat(scanner rowScanner) (catalog.ImageVariantFormat, error) {
+	var format catalog.ImageVariantFormat
 	var blobDigest string
 	var sourceSHA256 string
+	var publishedAt string
+	var tombstonedAt sql.NullString
+	var tombstoneReason sql.NullString
+	var createdAt string
+	var updatedAt string
 
 	if err := scanner.Scan(
-		&artifact.Type,
+		&format.ID,
+		&format.ImageVariantID,
+		&format.Format,
 		&blobDigest,
 		&sourceSHA256,
-		&artifact.SizeBytes,
-		&artifact.CASPath,
-		&artifact.SimplestreamsItemName,
-		&artifact.SimplestreamsFType,
+		&format.SourceFilename,
+		&format.SizeBytes,
+		&format.CASPath,
+		&publishedAt,
+		&tombstonedAt,
+		&tombstoneReason,
+		&createdAt,
+		&updatedAt,
 	); err != nil {
-		return catalog.ImageArtifact{}, fmt.Errorf("scan image artifact: %w", err)
+		return catalog.ImageVariantFormat{}, fmt.Errorf("scan image format: %w", err)
 	}
 
-	digest, err := cas.ParseSHA256Digest(blobDigest)
+	var err error
+	format.BlobDigest, err = cas.ParseSHA256Digest(blobDigest)
 	if err != nil {
-		return catalog.ImageArtifact{}, fmt.Errorf("parse blob digest: %w", err)
+		return catalog.ImageVariantFormat{}, fmt.Errorf("parse blob digest: %w", err)
 	}
-	artifact.BlobDigest = digest
-
-	sourceDigest, err := cas.ParseSHA256Digest(sourceSHA256)
+	format.SourceSHA256, err = cas.ParseSHA256Digest(sourceSHA256)
 	if err != nil {
-		return catalog.ImageArtifact{}, fmt.Errorf("parse source digest: %w", err)
+		return catalog.ImageVariantFormat{}, fmt.Errorf("parse source digest: %w", err)
 	}
-	artifact.SourceSHA256 = sourceDigest
+	format.TombstoneReason = emptyWhenNull(tombstoneReason)
+	format.PublishedAt, err = parseTimestamp(publishedAt)
+	if err != nil {
+		return catalog.ImageVariantFormat{}, err
+	}
+	parsedTombstonedAt, ok, err := parseOptionalTimestamp(tombstonedAt)
+	if err != nil {
+		return catalog.ImageVariantFormat{}, err
+	}
+	if ok {
+		format.TombstonedAt = &parsedTombstonedAt
+	}
+	format.CreatedAt, err = parseTimestamp(createdAt)
+	if err != nil {
+		return catalog.ImageVariantFormat{}, err
+	}
+	format.UpdatedAt, err = parseTimestamp(updatedAt)
+	if err != nil {
+		return catalog.ImageVariantFormat{}, err
+	}
 
-	return artifact, nil
+	return format, nil
+}
+
+func listIncusMaterializationsForVariant(
+	ctx context.Context,
+	q queryer,
+	variantID catalog.ImageVariantID,
+) ([]catalog.IncusMaterialization, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT
+			incus_image_materializations.id,
+			incus_image_materializations.image_format_id,
+			incus_image_materializations.metadata_blob_digest,
+			incus_image_materializations.metadata_source_sha256,
+			cas_blobs.size_bytes,
+			cas_blobs.cas_path,
+			incus_image_materializations.simplestreams_architecture,
+			incus_image_materializations.simplestreams_serial,
+			incus_image_materializations.simplestreams_product_key,
+			incus_image_materializations.incus_fingerprint,
+			incus_image_materializations.published_at,
+			incus_image_materializations.tombstoned_at,
+			incus_image_materializations.tombstone_reason,
+			incus_image_materializations.created_at,
+			incus_image_materializations.updated_at
+		FROM incus_image_materializations
+		JOIN image_variant_formats
+			ON image_variant_formats.id = incus_image_materializations.image_format_id
+		JOIN cas_blobs
+			ON cas_blobs.algorithm = incus_image_materializations.metadata_blob_algorithm
+			AND cas_blobs.digest = incus_image_materializations.metadata_blob_digest
+		WHERE image_variant_formats.image_variant_id = ?
+		ORDER BY incus_image_materializations.simplestreams_product_key
+	`, variantID)
+	if err != nil {
+		return nil, fmt.Errorf("list incus materializations: %w", err)
+	}
+	defer rows.Close()
+
+	var materializations []catalog.IncusMaterialization
+	for rows.Next() {
+		materialization, err := scanIncusMaterialization(rows)
+		if err != nil {
+			return nil, err
+		}
+		materializations = append(materializations, materialization)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list incus materializations: %w", err)
+	}
+
+	return materializations, nil
+}
+
+func scanIncusMaterialization(scanner rowScanner) (catalog.IncusMaterialization, error) {
+	var materialization catalog.IncusMaterialization
+	var metadataBlobDigest string
+	var metadataSourceSHA256 string
+	var publishedAt string
+	var tombstonedAt sql.NullString
+	var tombstoneReason sql.NullString
+	var createdAt string
+	var updatedAt string
+
+	if err := scanner.Scan(
+		&materialization.ID,
+		&materialization.ImageFormatID,
+		&metadataBlobDigest,
+		&metadataSourceSHA256,
+		&materialization.MetadataSizeBytes,
+		&materialization.MetadataCASPath,
+		&materialization.SimplestreamsArchitecture,
+		&materialization.SimplestreamsSerial,
+		&materialization.SimplestreamsProductKey,
+		&materialization.IncusFingerprint,
+		&publishedAt,
+		&tombstonedAt,
+		&tombstoneReason,
+		&createdAt,
+		&updatedAt,
+	); err != nil {
+		return catalog.IncusMaterialization{}, fmt.Errorf("scan incus materialization: %w", err)
+	}
+
+	var err error
+	materialization.MetadataBlobDigest, err = cas.ParseSHA256Digest(metadataBlobDigest)
+	if err != nil {
+		return catalog.IncusMaterialization{}, fmt.Errorf("parse metadata blob digest: %w", err)
+	}
+	materialization.MetadataSourceSHA256, err = cas.ParseSHA256Digest(metadataSourceSHA256)
+	if err != nil {
+		return catalog.IncusMaterialization{}, fmt.Errorf("parse metadata source digest: %w", err)
+	}
+	materialization.TombstoneReason = emptyWhenNull(tombstoneReason)
+	materialization.PublishedAt, err = parseTimestamp(publishedAt)
+	if err != nil {
+		return catalog.IncusMaterialization{}, err
+	}
+	parsedTombstonedAt, ok, err := parseOptionalTimestamp(tombstonedAt)
+	if err != nil {
+		return catalog.IncusMaterialization{}, err
+	}
+	if ok {
+		materialization.TombstonedAt = &parsedTombstonedAt
+	}
+	materialization.CreatedAt, err = parseTimestamp(createdAt)
+	if err != nil {
+		return catalog.IncusMaterialization{}, err
+	}
+	materialization.UpdatedAt, err = parseTimestamp(updatedAt)
+	if err != nil {
+		return catalog.IncusMaterialization{}, err
+	}
+
+	return materialization, nil
 }
 
 func materializedAliasName(releaseName string, alias string) string {

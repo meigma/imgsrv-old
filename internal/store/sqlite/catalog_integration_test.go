@@ -64,6 +64,32 @@ func TestCatalogRepositoryIntegration(t *testing.T) {
 			`, formatTimestamp(testSQLiteIntegrationTime()), "test tombstone", versionID)
 			require.NoError(t, err)
 		},
+		TombstoneFormat: func(t *testing.T, repo catalog.Repository, formatID catalog.ImageVariantFormatID) {
+			t.Helper()
+
+			store := repo.(*Store)
+			_, err := store.db.ExecContext(context.Background(), `
+				UPDATE image_variant_formats
+				SET tombstoned_at = ?, tombstone_reason = ?
+				WHERE id = ?
+			`, formatTimestamp(testSQLiteIntegrationTime()), "test tombstone", formatID)
+			require.NoError(t, err)
+		},
+		TombstoneIncusMaterialization: func(
+			t *testing.T,
+			repo catalog.Repository,
+			materializationID catalog.IncusMaterializationID,
+		) {
+			t.Helper()
+
+			store := repo.(*Store)
+			_, err := store.db.ExecContext(context.Background(), `
+				UPDATE incus_image_materializations
+				SET tombstoned_at = ?, tombstone_reason = ?
+				WHERE id = ?
+			`, formatTimestamp(testSQLiteIntegrationTime()), "test tombstone", materializationID)
+			require.NoError(t, err)
+		},
 	})
 }
 

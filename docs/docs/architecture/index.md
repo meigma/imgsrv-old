@@ -8,13 +8,14 @@ description: System architecture for imgsvr.
 
 `imgsvr` is an Incus image publishing service. It accepts authenticated image
 uploads from publishers, tracks durable releases and immutable release versions,
-stores concrete image variant artifacts in content-addressed storage, and
-exposes a simplestreams-compatible read interface that Incus clients can consume
-as a remote image server.
+stores concrete image formats in content-addressed storage, optionally
+materializes those formats for Incus, and exposes a simplestreams-compatible
+read interface that Incus clients can consume as a remote image server.
 
 The service is deliberately narrow. It is not an OCI registry, an image builder,
 or a general artifact store. V1 proves the smallest useful architecture for
-publishing split Incus VM images and serving them through simplestreams.
+publishing `qcow2` images, direct downloads, and optional Incus/simple-streams
+materialization.
 
 ## System Shape
 
@@ -45,8 +46,9 @@ imgsvr or reverse proxy
 ```
 
 `imgsvr` owns the publication decision. It validates uploads, stages files,
-computes digests and Incus fingerprints, promotes blobs into CAS, commits catalog
-state, generates simplestreams metadata, and can serve CAS blobs directly.
+computes format digests, generates Incus metadata and fingerprints when
+requested, promotes blobs into CAS, commits catalog state, generates
+simplestreams metadata, and can serve CAS blobs directly.
 The application CAS storage contract is `internal/cas.Store`; the default
 deployment uses imgsrv's custom local filesystem adapter under the data volume.
 Explicit `--cas-blob-url` deployments can opt into Go CDK blob backends, but
@@ -60,17 +62,20 @@ deployment can choose one blob-serving path.
 
 ## V1 Commitments
 
-V1 accepts split VM inputs only: product metadata, an Incus metadata tarball, and
-a qcow2 root disk. Publishers provide the Incus metadata tarball; `imgsvr` does
-not generate metadata from a bare disk.
+V1 accepts `qcow2` uploads only. Publishers provide structured metadata, and
+`imgsvr` generates Incus metadata only when the publication requests an Incus
+materialization.
 
-The catalog model separates three concerns: a release is the long-lived image
-line, a release version is an immutable logical version of that release, and an
-image variant is the concrete Incus-publishable `(os, architecture, variant)`
-artifact set. A release version can have multiple image variants. Delete is a
+The catalog model separates four concerns: a release is the long-lived image
+line, a release version is an immutable logical version of that release, an
+image variant is the `(os, architecture, variant)` logical identity, and formats
+are concrete downloadable blobs attached to variants. Incus/simple-streams
+output is an optional materialization attached to a format. A release version
+can have multiple image variants. Delete is a
 tombstone operation: tombstoned release versions or variants disappear from
-simplestreams metadata and their CAS content may be removed, but catalog records
-remain so immutable identities cannot be recreated with different bytes.
+simplestreams metadata, tombstoned formats stop direct downloads, tombstoned
+materializations stop Incus projection, and catalog records remain so immutable
+identities cannot be recreated with different bytes.
 
 Aliases are release-scoped catalog records that target release versions. Upload
 metadata may attach aliases as part of publication, and alias movement should
@@ -78,8 +83,9 @@ preserve enough history to explain which immutable release version an alias move
 from and to.
 
 The simplestreams remote lives at the site root for v1. The generated
-`index.json` and `images.json` responses include only published split VM images,
-and CAS paths are immutable digest-addressed blobs.
+`index.json` and `images.json` responses include only active Incus
+materializations, and CAS paths are immutable digest-addressed blobs.
+Direct-download-only formats do not appear in the Incus projection.
 
 The initial deployment keeps reads network-private rather than adding
 per-request read authentication. Write APIs are authenticated. Separate worker

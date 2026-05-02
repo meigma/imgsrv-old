@@ -47,18 +47,18 @@ Recovery uses the same source-of-truth boundaries as normal publication:
 - staged files live under the job staging directory
 - CAS files are immutable
 - catalog visibility comes from committed SQLite records
-- simplestreams output includes only published records
+- simplestreams output includes only active Incus materializations
 
 ## Failure Model
 
 Publication failure is represented in job state, not by partially mutating the
 published catalog.
 
-If validation, checksumming, fingerprint calculation, CAS promotion, or catalog
-publication fails, the job moves to `failed` and the previous published catalog
-remains valid. A failed job should include enough detail for a publisher or
-administrator to decide whether to retry, replace the input, or clean up staged
-state.
+If validation, checksumming, optional materialization generation, fingerprint
+calculation, CAS promotion, or catalog publication fails, the job moves to
+`failed` and the previous published catalog remains valid. A failed job should
+include enough detail for a publisher or administrator to decide whether to
+retry, replace the input, or clean up staged state.
 
 The design does not require a full operational playbook at this stage.
 
@@ -75,12 +75,14 @@ The architecture-level boundary is:
 - administrative mutation is explicit and authenticated
 - delete follows the catalog tombstone model
 
-Delete hides a release version or image variant from the read projection and may
-remove image content from CAS for storage management, but the catalog record
-remains tombstoned. Tombstoning a release version hides all of its concrete
-variants; tombstoning a variant hides only that `(os, architecture, variant)`
-artifact set. Immutable identities remain reserved and cannot be deleted and
-then recreated with different content.
+Delete hides a release version, image variant, format, or materialization from
+the relevant read projection and may remove image content from CAS for storage
+management, but the catalog record remains tombstoned. Tombstoning a release
+version hides all of its concrete variants; tombstoning a variant hides only
+that `(os, architecture, variant)` identity; tombstoning a format stops direct
+downloads; tombstoning an Incus materialization removes only the Incus
+projection. Immutable identities remain reserved and cannot be deleted and then
+recreated with different content.
 
 Manual repair is not part of the v1 architecture unless implementation evidence
 shows it is required. If repair is added later, it must not bypass catalog and

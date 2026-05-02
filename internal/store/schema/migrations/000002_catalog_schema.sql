@@ -32,13 +32,8 @@ CREATE TABLE image_variants (
     os TEXT NOT NULL,
     os_release TEXT,
     architecture TEXT NOT NULL,
-    simplestreams_architecture TEXT NOT NULL,
     variant TEXT NOT NULL,
     description TEXT,
-    image_type TEXT NOT NULL CHECK (image_type = 'virtual-machine'),
-    simplestreams_serial TEXT NOT NULL,
-    simplestreams_product_key TEXT NOT NULL,
-    incus_fingerprint TEXT NOT NULL,
     published_at TEXT NOT NULL,
     tombstoned_at TEXT,
     tombstone_reason TEXT,
@@ -49,9 +44,6 @@ CREATE TABLE image_variants (
 
 CREATE UNIQUE INDEX image_variants_identity_unique_idx
     ON image_variants (release_version_id, os, architecture, variant);
-
-CREATE UNIQUE INDEX image_variants_product_key_unique_idx
-    ON image_variants (simplestreams_product_key);
 
 CREATE TABLE cas_blobs (
     algorithm TEXT NOT NULL CHECK (algorithm = 'sha256'),
@@ -64,6 +56,51 @@ CREATE TABLE cas_blobs (
 
 CREATE UNIQUE INDEX cas_blobs_path_unique_idx
     ON cas_blobs (cas_path);
+
+CREATE TABLE image_variant_formats (
+    id TEXT PRIMARY KEY,
+    image_variant_id TEXT NOT NULL,
+    format TEXT NOT NULL CHECK (format IN ('qcow2')),
+    blob_algorithm TEXT NOT NULL,
+    blob_digest TEXT NOT NULL,
+    source_sha256 TEXT NOT NULL,
+    source_filename TEXT NOT NULL,
+    published_at TEXT NOT NULL,
+    tombstoned_at TEXT,
+    tombstone_reason TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (image_variant_id) REFERENCES image_variants (id),
+    FOREIGN KEY (blob_algorithm, blob_digest) REFERENCES cas_blobs (algorithm, digest)
+);
+
+CREATE UNIQUE INDEX image_variant_formats_type_unique_idx
+    ON image_variant_formats (image_variant_id, format);
+
+CREATE TABLE incus_image_materializations (
+    id TEXT PRIMARY KEY,
+    image_format_id TEXT NOT NULL,
+    metadata_blob_algorithm TEXT NOT NULL,
+    metadata_blob_digest TEXT NOT NULL,
+    metadata_source_sha256 TEXT NOT NULL,
+    simplestreams_architecture TEXT NOT NULL,
+    simplestreams_serial TEXT NOT NULL,
+    simplestreams_product_key TEXT NOT NULL,
+    incus_fingerprint TEXT NOT NULL,
+    published_at TEXT NOT NULL,
+    tombstoned_at TEXT,
+    tombstone_reason TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (image_format_id) REFERENCES image_variant_formats (id),
+    FOREIGN KEY (metadata_blob_algorithm, metadata_blob_digest) REFERENCES cas_blobs (algorithm, digest)
+);
+
+CREATE UNIQUE INDEX incus_image_materializations_format_unique_idx
+    ON incus_image_materializations (image_format_id);
+
+CREATE UNIQUE INDEX incus_image_materializations_product_key_unique_idx
+    ON incus_image_materializations (simplestreams_product_key);
 
 CREATE TABLE publication_jobs (
     id TEXT PRIMARY KEY,
@@ -78,49 +115,34 @@ CREATE TABLE publication_jobs (
     os TEXT NOT NULL,
     architecture TEXT NOT NULL,
     variant TEXT NOT NULL,
+    format TEXT NOT NULL CHECK (format IN ('qcow2')),
     staging_path TEXT NOT NULL,
     publish_metadata_json TEXT NOT NULL,
     image_variant_id TEXT,
+    image_format_id TEXT,
     failure_message TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
     finished_at TEXT,
-    FOREIGN KEY (image_variant_id) REFERENCES image_variants (id)
+    FOREIGN KEY (image_variant_id) REFERENCES image_variants (id),
+    FOREIGN KEY (image_format_id) REFERENCES image_variant_formats (id)
 );
 
 CREATE UNIQUE INDEX publication_jobs_active_identity_unique_idx
-    ON publication_jobs (release_name, version, os, architecture, variant)
+    ON publication_jobs (release_name, version, os, architecture, variant, format)
     WHERE state IN ('received', 'validating', 'packaging', 'publishing');
 
-CREATE TABLE publication_job_artifacts (
+CREATE TABLE publication_job_uploads (
     job_id TEXT NOT NULL,
-    artifact_type TEXT NOT NULL CHECK (artifact_type IN ('incus_metadata', 'root_disk')),
+    format TEXT NOT NULL CHECK (format IN ('qcow2')),
     source_filename TEXT NOT NULL,
     staging_path TEXT NOT NULL,
     source_sha256 TEXT NOT NULL,
     size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
-    PRIMARY KEY (job_id, artifact_type),
+    PRIMARY KEY (job_id, format),
     FOREIGN KEY (job_id) REFERENCES publication_jobs (id)
 );
-
-CREATE TABLE image_variant_artifacts (
-    image_variant_id TEXT NOT NULL,
-    artifact_type TEXT NOT NULL CHECK (artifact_type IN ('incus_metadata', 'root_disk')),
-    blob_algorithm TEXT NOT NULL,
-    blob_digest TEXT NOT NULL,
-    source_sha256 TEXT NOT NULL,
-    simplestreams_item_name TEXT NOT NULL,
-    simplestreams_ftype TEXT NOT NULL,
-    FOREIGN KEY (image_variant_id) REFERENCES image_variants (id),
-    FOREIGN KEY (blob_algorithm, blob_digest) REFERENCES cas_blobs (algorithm, digest)
-);
-
-CREATE UNIQUE INDEX image_variant_artifacts_type_unique_idx
-    ON image_variant_artifacts (image_variant_id, artifact_type);
-
-CREATE UNIQUE INDEX image_variant_artifacts_item_unique_idx
-    ON image_variant_artifacts (image_variant_id, simplestreams_item_name);
 
 CREATE TABLE aliases (
     id TEXT PRIMARY KEY,
@@ -154,15 +176,16 @@ CREATE TABLE alias_movements (
 DROP TABLE alias_movements;
 DROP INDEX aliases_release_alias_unique_idx;
 DROP TABLE aliases;
-DROP INDEX image_variant_artifacts_item_unique_idx;
-DROP INDEX image_variant_artifacts_type_unique_idx;
-DROP TABLE image_variant_artifacts;
-DROP TABLE publication_job_artifacts;
+DROP TABLE publication_job_uploads;
 DROP INDEX publication_jobs_active_identity_unique_idx;
 DROP TABLE publication_jobs;
+DROP INDEX incus_image_materializations_product_key_unique_idx;
+DROP INDEX incus_image_materializations_format_unique_idx;
+DROP TABLE incus_image_materializations;
+DROP INDEX image_variant_formats_type_unique_idx;
+DROP TABLE image_variant_formats;
 DROP INDEX cas_blobs_path_unique_idx;
 DROP TABLE cas_blobs;
-DROP INDEX image_variants_product_key_unique_idx;
 DROP INDEX image_variants_identity_unique_idx;
 DROP TABLE image_variants;
 DROP INDEX release_versions_identity_unique_idx;

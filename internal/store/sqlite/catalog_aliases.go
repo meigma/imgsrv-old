@@ -58,25 +58,32 @@ func listProjectionAliasesForVariant(
 	q queryer,
 	releaseID catalog.ReleaseID,
 	variant catalog.ImageVariant,
+	materialization catalog.IncusMaterialization,
 ) ([]catalog.Alias, error) {
-	var competingVariants int
+	var competingMaterializations int
 	if err := q.QueryRowContext(ctx, `
 		SELECT COUNT(*)
-		FROM image_variants
+		FROM incus_image_materializations
+		JOIN image_variant_formats
+			ON image_variant_formats.id = incus_image_materializations.image_format_id
+		JOIN image_variants
+			ON image_variants.id = image_variant_formats.image_variant_id
 		JOIN release_versions ON release_versions.id = image_variants.release_version_id
 		WHERE image_variants.release_version_id = ?
-			AND image_variants.simplestreams_architecture = ?
-			AND image_variants.image_type = ?
+			AND incus_image_materializations.simplestreams_architecture = ?
+			AND image_variant_formats.format = ?
 			AND image_variants.tombstoned_at IS NULL
+			AND image_variant_formats.tombstoned_at IS NULL
+			AND incus_image_materializations.tombstoned_at IS NULL
 			AND release_versions.tombstoned_at IS NULL
 	`,
 		variant.ReleaseVersionID,
-		variant.SimplestreamsArchitecture,
-		variant.ImageType,
-	).Scan(&competingVariants); err != nil {
-		return nil, fmt.Errorf("count projection alias variants: %w", err)
+		materialization.SimplestreamsArchitecture,
+		catalog.ImageFormatQCOW2,
+	).Scan(&competingMaterializations); err != nil {
+		return nil, fmt.Errorf("count projection alias materializations: %w", err)
 	}
-	if competingVariants > 1 {
+	if competingMaterializations > 1 {
 		return nil, nil
 	}
 

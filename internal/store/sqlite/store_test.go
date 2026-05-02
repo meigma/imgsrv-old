@@ -42,9 +42,10 @@ func TestOpenAppliesCatalogSchema(t *testing.T) {
 		"alias_movements",
 		"aliases",
 		"cas_blobs",
-		"image_variant_artifacts",
+		"image_variant_formats",
 		"image_variants",
-		"publication_job_artifacts",
+		"incus_image_materializations",
+		"publication_job_uploads",
 		"publication_jobs",
 		"release_versions",
 		"releases",
@@ -58,10 +59,10 @@ func TestOpenAppliesCatalogSchema(t *testing.T) {
 	expectedIndexes := []string{
 		"aliases_release_alias_unique_idx",
 		"cas_blobs_path_unique_idx",
-		"image_variant_artifacts_item_unique_idx",
-		"image_variant_artifacts_type_unique_idx",
+		"image_variant_formats_type_unique_idx",
 		"image_variants_identity_unique_idx",
-		"image_variants_product_key_unique_idx",
+		"incus_image_materializations_format_unique_idx",
+		"incus_image_materializations_product_key_unique_idx",
 		"publication_jobs_active_identity_unique_idx",
 		"release_versions_identity_unique_idx",
 		"releases_name_unique_idx",
@@ -79,13 +80,17 @@ func TestOpenAppliesCatalogSchema(t *testing.T) {
 		"aliases_no_delete",
 		"cas_blobs_no_delete",
 		"cas_blobs_no_update",
-		"image_variant_artifacts_no_delete",
-		"image_variant_artifacts_no_update",
+		"image_variant_formats_guard_update",
+		"image_variant_formats_no_delete",
 		"image_variants_guard_update",
 		"image_variants_no_delete",
-		"publication_job_artifacts_no_delete",
-		"publication_job_artifacts_no_terminal_insert",
-		"publication_job_artifacts_no_update",
+		"incus_image_materializations_guard_update",
+		"incus_image_materializations_no_delete",
+		"incus_image_materializations_qcow2_insert",
+		"publication_job_uploads_match_job_format_insert",
+		"publication_job_uploads_no_delete",
+		"publication_job_uploads_no_terminal_insert",
+		"publication_job_uploads_no_update",
 		"publication_jobs_no_terminal_update",
 		"release_versions_guard_update",
 		"release_versions_no_delete",
@@ -136,21 +141,16 @@ func TestCatalogSchemaRejectsDuplicateVariantIdentityAfterTombstone(t *testing.T
 
 	insertImageVariant(t, store, imageVariantFixture{
 		ID:            "img_01",
-		ProductKey:    "imgsvr:ubuntu-base:2026.04.30-1:amd64:default",
-		Fingerprint:   "fingerprint-01",
 		TombstonedAt:  "2026-04-30T10:30:00Z",
 		TombstoneNote: "removed from test catalog",
 	})
 
 	_, err := store.db.ExecContext(ctx, `
 		INSERT INTO image_variants (
-			id, release_version_id, os, architecture, simplestreams_architecture, variant,
-			image_type, simplestreams_serial, simplestreams_product_key, incus_fingerprint,
-			published_at, created_at, updated_at
+			id, release_version_id, os, architecture, variant, published_at, created_at, updated_at
 		)
 		VALUES (
-			'img_02', 'rv_20260430_1', 'ubuntu', 'x86_64', 'amd64', 'default',
-			'virtual-machine', '20260430_1', 'imgsvr:duplicate', 'fingerprint-02',
+			'img_02', 'rv_20260430_1', 'ubuntu', 'x86_64', 'default',
 			'2026-04-30T11:00:00Z', '2026-04-30T11:00:00Z', '2026-04-30T11:00:00Z'
 		)
 	`)
@@ -169,12 +169,12 @@ func TestCatalogSchemaCheckConstraints(t *testing.T) {
 			run: func(t *testing.T, store *Store) {
 				_, err := store.db.ExecContext(context.Background(), `
 					INSERT INTO publication_jobs (
-						id, state, release_name, version, os, architecture, variant, staging_path,
-						publish_metadata_json, created_at, updated_at
+						id, state, release_name, version, os, architecture, variant, format,
+						staging_path, publish_metadata_json, created_at, updated_at
 					)
 					VALUES (
 						'job_invalid_state', 'waiting', 'ubuntu-base', '2026.04.30-1',
-						'ubuntu', 'x86_64', 'default', 'staging/jobs/job_invalid_state',
+						'ubuntu', 'x86_64', 'default', 'qcow2', 'staging/jobs/job_invalid_state',
 						'{}', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
 					)
 				`)
@@ -182,18 +182,36 @@ func TestCatalogSchemaCheckConstraints(t *testing.T) {
 			},
 		},
 		{
-			name: "invalid job artifact type",
+			name: "invalid job format",
 			run: func(t *testing.T, store *Store) {
-				insertPublicationJob(t, store, "job_invalid_artifact_type", "received")
-
 				_, err := store.db.ExecContext(context.Background(), `
-					INSERT INTO publication_job_artifacts (
-						job_id, artifact_type, source_filename, staging_path, source_sha256, size_bytes
+					INSERT INTO publication_jobs (
+						id, state, release_name, version, os, architecture, variant, format,
+						staging_path, publish_metadata_json, created_at, updated_at
 					)
 					VALUES (
-						'job_invalid_artifact_type', 'manifest', 'manifest.json',
-						'staging/jobs/job_invalid_artifact_type/manifest.json',
-						'sha256-source', 123
+						'job_invalid_format', 'received', 'ubuntu-base', '2026.04.30-1',
+						'ubuntu', 'x86_64', 'default', 'iso', 'staging/jobs/job_invalid_format',
+						'{}', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
+					)
+				`)
+				require.Error(t, err)
+			},
+		},
+		{
+			name: "invalid image format",
+			run: func(t *testing.T, store *Store) {
+				insertImageVariant(t, store, imageVariantFixture{ID: "img_invalid_format"})
+				insertCASBlob(t, store, "disk-invalid-format", "cas/sha256/di/disk-invalid-format", 456)
+				_, err := store.db.ExecContext(context.Background(), `
+					INSERT INTO image_variant_formats (
+						id, image_variant_id, format, blob_algorithm, blob_digest, source_sha256,
+						source_filename, published_at, created_at, updated_at
+					)
+					VALUES (
+						'fmt_invalid_format', 'img_invalid_format', 'iso', 'sha256', 'disk-invalid-format',
+						'source-disk-invalid-format', 'disk.iso',
+						'2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
 					)
 				`)
 				require.Error(t, err)
@@ -202,11 +220,7 @@ func TestCatalogSchemaCheckConstraints(t *testing.T) {
 		{
 			name: "invalid alias type",
 			run: func(t *testing.T, store *Store) {
-				insertImageVariant(t, store, imageVariantFixture{
-					ID:          "img_invalid_alias_type",
-					ProductKey:  "imgsvr:invalid-alias-type",
-					Fingerprint: "fingerprint-invalid-alias-type",
-				})
+				insertImageVariant(t, store, imageVariantFixture{ID: "img_invalid_alias_type"})
 
 				_, err := store.db.ExecContext(context.Background(), `
 					INSERT INTO aliases (id, release_id, alias, alias_type, release_version_id, created_at, updated_at)
@@ -231,26 +245,6 @@ func TestCatalogSchemaCheckConstraints(t *testing.T) {
 				require.Error(t, err)
 			},
 		},
-		{
-			name: "invalid image type",
-			run: func(t *testing.T, store *Store) {
-				insertReleaseVersion(t, store, "rv_invalid_type", "2026.04.30-invalid")
-				_, err := store.db.ExecContext(context.Background(), `
-					INSERT INTO image_variants (
-						id, release_version_id, os, architecture, simplestreams_architecture, variant,
-						image_type, simplestreams_serial, simplestreams_product_key, incus_fingerprint,
-						published_at, created_at, updated_at
-					)
-					VALUES (
-						'img_invalid_type', 'rv_invalid_type', 'ubuntu', 'x86_64', 'amd64',
-						'default', 'container', '20260430_invalid', 'imgsvr:invalid-type',
-						'fingerprint-invalid-type', '2026-04-30T10:00:00Z',
-						'2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
-					)
-				`)
-				require.Error(t, err)
-			},
-		},
 	}
 
 	for _, test := range tests {
@@ -260,70 +254,95 @@ func TestCatalogSchemaCheckConstraints(t *testing.T) {
 	}
 }
 
-func TestCatalogSchemaRejectsVariantArtifactMissingReferences(t *testing.T) {
+func TestCatalogSchemaRejectsImageFormatMissingReferences(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 
 	_, err := store.db.ExecContext(ctx, `
-		INSERT INTO image_variant_artifacts (
-			image_variant_id, artifact_type, blob_algorithm, blob_digest, source_sha256,
-			simplestreams_item_name, simplestreams_ftype
+		INSERT INTO image_variant_formats (
+			id, image_variant_id, format, blob_algorithm, blob_digest, source_sha256,
+			source_filename, published_at, created_at, updated_at
 		)
 		VALUES (
-			'img_missing', 'incus_metadata', 'sha256', 'digest-missing',
-			'sha256-source', 'incus.tar.xz', 'incus.tar.xz'
+			'fmt_missing_variant', 'img_missing', 'qcow2', 'sha256', 'disk-missing',
+			'source-disk-missing', 'disk.qcow2',
+			'2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
 		)
 	`)
 	require.Error(t, err)
 
-	insertImageVariant(t, store, imageVariantFixture{
-		ID:          "img_no_blob",
-		ProductKey:  "imgsvr:no-blob",
-		Fingerprint: "fingerprint-no-blob",
-	})
+	insertImageVariant(t, store, imageVariantFixture{ID: "img_no_blob"})
 	_, err = store.db.ExecContext(ctx, `
-		INSERT INTO image_variant_artifacts (
-			image_variant_id, artifact_type, blob_algorithm, blob_digest, source_sha256,
-			simplestreams_item_name, simplestreams_ftype
+		INSERT INTO image_variant_formats (
+			id, image_variant_id, format, blob_algorithm, blob_digest, source_sha256,
+			source_filename, published_at, created_at, updated_at
 		)
 		VALUES (
-			'img_no_blob', 'incus_metadata', 'sha256', 'digest-missing',
-			'sha256-source', 'incus.tar.xz', 'incus.tar.xz'
+			'fmt_missing_blob', 'img_no_blob', 'qcow2', 'sha256', 'disk-missing',
+			'source-disk-missing', 'disk.qcow2',
+			'2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
 		)
 	`)
 	require.Error(t, err)
+}
+
+func TestCatalogSchemaRejectsIncusMaterializationForNonQCOW2Format(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	insertImageVariant(t, store, imageVariantFixture{ID: "img_iso_guard"})
+	insertCASBlob(t, store, "iso-guard", "cas/sha256/is/iso-guard", 456)
+	insertCASBlob(t, store, "metadata-guard", "cas/sha256/me/metadata-guard", 123)
+
+	_, err := store.db.ExecContext(ctx, "PRAGMA ignore_check_constraints = ON")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, cleanupErr := store.db.ExecContext(context.Background(), "PRAGMA ignore_check_constraints = OFF")
+		require.NoError(t, cleanupErr)
+	})
+	_, err = store.db.ExecContext(ctx, `
+		INSERT INTO image_variant_formats (
+			id, image_variant_id, format, blob_algorithm, blob_digest, source_sha256,
+			source_filename, published_at, created_at, updated_at
+		)
+		VALUES (
+			'fmt_iso_guard', 'img_iso_guard', 'iso', 'sha256', 'iso-guard',
+			'source-iso-guard', 'disk.iso',
+			'2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
+		)
+	`)
+	require.NoError(t, err)
+
+	_, err = store.db.ExecContext(ctx, `
+		INSERT INTO incus_image_materializations (
+			id, image_format_id, metadata_blob_algorithm, metadata_blob_digest,
+			metadata_source_sha256, simplestreams_architecture, simplestreams_serial,
+			simplestreams_product_key, incus_fingerprint, published_at, created_at, updated_at
+		)
+		VALUES (
+			'incus_iso_guard', 'fmt_iso_guard', 'sha256', 'metadata-guard',
+			'source-metadata-guard', 'amd64', '20260430_1',
+			'imgsrv:iso-guard', 'fingerprint-iso-guard',
+			'2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
+		)
+	`)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "qcow2")
 }
 
 func TestCatalogSchemaSupportsProjectionQueryShape(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 
-	insertImageVariant(t, store, imageVariantFixture{
-		ID:          "img_published",
-		ProductKey:  "imgsvr:published",
-		Fingerprint: "fingerprint-published",
-	})
+	insertImageVariant(t, store, imageVariantFixture{ID: "img_published"})
 	insertImageVariant(t, store, imageVariantFixture{
 		ID:           "img_tombstoned",
 		VersionID:    "rv_20260430_2",
 		Version:      "2026.04.30-2",
-		Serial:       "20260430_2",
-		ProductKey:   "imgsvr:tombstoned",
-		Fingerprint:  "fingerprint-tombstoned",
 		TombstonedAt: "2026-04-30T12:00:00Z",
 	})
-	insertCASBlob(t, store, "metadata-digest", "cas/sha256/me/metadata-digest", 123)
-	insertCASBlob(t, store, "disk-digest", "cas/sha256/di/disk-digest", 456)
-	insertImageVariantArtifact(
-		t,
-		store,
-		"img_published",
-		"incus_metadata",
-		"metadata-digest",
-		"incus.tar.xz",
-		"incus.tar.xz",
-	)
-	insertImageVariantArtifact(t, store, "img_published", "root_disk", "disk-digest", "disk.qcow2", "disk-kvm.img")
+	insertTestImageVariantFormat(t, store, "fmt_published", "img_published", "disk-digest")
+	insertTestIncusMaterialization(t, store, "incus_published", "fmt_published", "metadata-digest", "imgsrv:published")
 	insertAlias(t, store, "alias_version", "2026.04.30-1", "version", "rv_20260430_1")
 	insertAlias(t, store, "alias_stable", "stable", "mutable", "rv_20260430_1")
 	insertAlias(t, store, "alias_tombstoned", "2026.04.30-2", "version", "rv_20260430_2")
@@ -331,18 +350,24 @@ func TestCatalogSchemaSupportsProjectionQueryShape(t *testing.T) {
 	rows, err := store.db.QueryContext(ctx, `
 		SELECT
 			image_variants.id,
-			COUNT(DISTINCT image_variant_artifacts.artifact_type) AS artifact_count,
+			image_variant_formats.format,
+			incus_image_materializations.simplestreams_product_key,
 			COUNT(DISTINCT aliases.alias) AS alias_count
-		FROM image_variants
-		JOIN release_versions ON release_versions.id = image_variants.release_version_id
-		JOIN image_variant_artifacts ON image_variant_artifacts.image_variant_id = image_variants.id
-		JOIN cas_blobs
-			ON cas_blobs.algorithm = image_variant_artifacts.blob_algorithm
-			AND cas_blobs.digest = image_variant_artifacts.blob_digest
-		LEFT JOIN aliases ON aliases.release_version_id = release_versions.id
-		WHERE image_variants.tombstoned_at IS NULL
+		FROM incus_image_materializations
+		JOIN image_variant_formats
+			ON image_variant_formats.id = incus_image_materializations.image_format_id
+		JOIN image_variants
+			ON image_variants.id = image_variant_formats.image_variant_id
+		JOIN release_versions
+			ON release_versions.id = image_variants.release_version_id
+		JOIN aliases
+			ON aliases.release_version_id = release_versions.id
+		WHERE image_variant_formats.format = 'qcow2'
+			AND image_variants.tombstoned_at IS NULL
+			AND image_variant_formats.tombstoned_at IS NULL
+			AND incus_image_materializations.tombstoned_at IS NULL
 			AND release_versions.tombstoned_at IS NULL
-		GROUP BY image_variants.id
+		GROUP BY image_variants.id, image_variant_formats.format, incus_image_materializations.simplestreams_product_key
 	`)
 	require.NoError(t, err)
 	defer rows.Close()
@@ -350,11 +375,13 @@ func TestCatalogSchemaSupportsProjectionQueryShape(t *testing.T) {
 	require.True(t, rows.Next())
 
 	var variantID string
-	var artifactCount int
+	var format string
+	var productKey string
 	var aliasCount int
-	require.NoError(t, rows.Scan(&variantID, &artifactCount, &aliasCount))
+	require.NoError(t, rows.Scan(&variantID, &format, &productKey, &aliasCount))
 	assert.Equal(t, "img_published", variantID)
-	assert.Equal(t, 2, artifactCount)
+	assert.Equal(t, "qcow2", format)
+	assert.Equal(t, "imgsrv:published", productKey)
 	assert.Equal(t, 2, aliasCount)
 	assert.False(t, rows.Next())
 	require.NoError(t, rows.Err())
@@ -367,12 +394,12 @@ func TestCatalogSchemaRejectsDuplicateActivePublicationJobs(t *testing.T) {
 
 	_, err := store.db.ExecContext(context.Background(), `
 		INSERT INTO publication_jobs (
-			id, state, release_name, version, os, architecture, variant, staging_path,
-			publish_metadata_json, created_at, updated_at
+			id, state, release_name, version, os, architecture, variant, format,
+			staging_path, publish_metadata_json, created_at, updated_at
 		)
 		VALUES (
 			'job_active_two', 'publishing', 'ubuntu-base', '2026.04.30-1',
-			'ubuntu', 'x86_64', 'default', 'staging/jobs/job_active_two',
+			'ubuntu', 'x86_64', 'default', 'qcow2', 'staging/jobs/job_active_two',
 			'{}', '2026-04-30T10:01:00Z', '2026-04-30T10:01:00Z'
 		)
 	`)
@@ -388,12 +415,12 @@ func TestCatalogSchemaAllowsSameVersionDifferentArchitectureActivePublicationJob
 
 	_, err := store.db.ExecContext(context.Background(), `
 		INSERT INTO publication_jobs (
-			id, state, release_name, version, os, architecture, variant, staging_path,
-			publish_metadata_json, created_at, updated_at
+			id, state, release_name, version, os, architecture, variant, format,
+			staging_path, publish_metadata_json, created_at, updated_at
 		)
 		VALUES (
 			'job_active_arm64', 'publishing', 'ubuntu-base', '2026.04.30-1',
-			'ubuntu', 'aarch64', 'default', 'staging/jobs/job_active_arm64',
+			'ubuntu', 'aarch64', 'default', 'qcow2', 'staging/jobs/job_active_arm64',
 			'{}', '2026-04-30T10:01:00Z', '2026-04-30T10:01:00Z'
 		)
 	`)
@@ -417,39 +444,53 @@ func TestCatalogSchemaRejectsAppendOnlyTableMutation(t *testing.T) {
 			deleteSQL: "DELETE FROM cas_blobs WHERE digest = 'immutable-blob'",
 		},
 		{
-			name: "image variant artifacts",
+			name: "image variant formats",
 			setup: func(t *testing.T, store *Store) {
-				insertImageVariant(t, store, imageVariantFixture{
-					ID:          "img_immutable_artifact",
-					ProductKey:  "imgsvr:immutable-artifact",
-					Fingerprint: "fingerprint-immutable-artifact",
-				})
-				insertCASBlob(t, store, "immutable-artifact", "cas/sha256/im/immutable-artifact", 123)
-				insertImageVariantArtifact(
+				insertImageVariant(t, store, imageVariantFixture{ID: "img_immutable_format"})
+				insertTestImageVariantFormat(t, store, "fmt_immutable", "img_immutable_format", "immutable-format")
+			},
+			updateSQL: `
+				UPDATE image_variant_formats
+				SET source_filename = 'changed.qcow2'
+				WHERE id = 'fmt_immutable'
+			`,
+			deleteSQL: "DELETE FROM image_variant_formats WHERE id = 'fmt_immutable'",
+		},
+		{
+			name: "incus materializations",
+			setup: func(t *testing.T, store *Store) {
+				insertImageVariant(t, store, imageVariantFixture{ID: "img_immutable_incus"})
+				insertTestImageVariantFormat(
 					t,
 					store,
-					"img_immutable_artifact",
-					"incus_metadata",
-					"immutable-artifact",
-					"incus.tar.xz",
-					"incus.tar.xz",
+					"fmt_immutable_incus",
+					"img_immutable_incus",
+					"immutable-incus-disk",
+				)
+				insertTestIncusMaterialization(
+					t,
+					store,
+					"incus_immutable",
+					"fmt_immutable_incus",
+					"immutable-incus-metadata",
+					"imgsrv:immutable-incus",
 				)
 			},
 			updateSQL: `
-				UPDATE image_variant_artifacts
-				SET simplestreams_item_name = 'changed.tar.xz'
-				WHERE image_variant_id = 'img_immutable_artifact'
+				UPDATE incus_image_materializations
+				SET incus_fingerprint = 'changed'
+				WHERE id = 'incus_immutable'
 			`,
-			deleteSQL: "DELETE FROM image_variant_artifacts WHERE image_variant_id = 'img_immutable_artifact'",
+			deleteSQL: "DELETE FROM incus_image_materializations WHERE id = 'incus_immutable'",
 		},
 		{
-			name: "publication job artifacts",
+			name: "publication job uploads",
 			setup: func(t *testing.T, store *Store) {
-				insertPublicationJob(t, store, "job_immutable_artifact", "received")
-				insertPublicationJobArtifact(t, store, "job_immutable_artifact")
+				insertPublicationJob(t, store, "job_immutable_upload", "received")
+				insertPublicationJobUpload(t, store, "job_immutable_upload")
 			},
-			updateSQL: "UPDATE publication_job_artifacts SET size_bytes = 124 WHERE job_id = 'job_immutable_artifact'",
-			deleteSQL: "DELETE FROM publication_job_artifacts WHERE job_id = 'job_immutable_artifact'",
+			updateSQL: "UPDATE publication_job_uploads SET size_bytes = 124 WHERE job_id = 'job_immutable_upload'",
+			deleteSQL: "DELETE FROM publication_job_uploads WHERE job_id = 'job_immutable_upload'",
 		},
 		{
 			name: "alias movements",
@@ -477,20 +518,20 @@ func TestCatalogSchemaRejectsAppendOnlyTableMutation(t *testing.T) {
 	}
 }
 
-func TestCatalogSchemaRejectsTerminalPublicationJobArtifactInsert(t *testing.T) {
+func TestCatalogSchemaRejectsTerminalPublicationJobUploadInsert(t *testing.T) {
 	tests := []string{"published", "failed"}
 
 	for _, state := range tests {
 		t.Run(state, func(t *testing.T) {
 			store := openTestStore(t)
-			insertPublicationJob(t, store, "job_terminal_artifact_"+state, state)
+			insertPublicationJob(t, store, "job_terminal_upload_"+state, state)
 
 			_, err := store.db.ExecContext(context.Background(), `
-				INSERT INTO publication_job_artifacts (
-					job_id, artifact_type, source_filename, staging_path, source_sha256, size_bytes
+				INSERT INTO publication_job_uploads (
+					job_id, format, source_filename, staging_path, source_sha256, size_bytes
 				)
-				VALUES (?, 'incus_metadata', 'incus.tar.xz', ?, 'sha256-source', 123)
-			`, "job_terminal_artifact_"+state, "staging/jobs/job_terminal_artifact_"+state+"/incus.tar.xz")
+				VALUES (?, 'qcow2', 'disk.qcow2', ?, 'sha256-source', 123)
+			`, "job_terminal_upload_"+state, "staging/jobs/job_terminal_upload_"+state+"/disk.qcow2")
 
 			require.Error(t, err)
 		})
@@ -530,11 +571,7 @@ func TestCatalogSchemaGuardsReleaseVersionMutation(t *testing.T) {
 func TestCatalogSchemaGuardsImageVariantMutation(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
-	insertImageVariant(t, store, imageVariantFixture{
-		ID:          "img_guarded",
-		ProductKey:  "imgsvr:guarded",
-		Fingerprint: "fingerprint-guarded",
-	})
+	insertImageVariant(t, store, imageVariantFixture{ID: "img_guarded"})
 
 	_, err := store.db.ExecContext(ctx, `
 		UPDATE image_variants
@@ -667,9 +704,6 @@ type imageVariantFixture struct {
 	ID            string
 	VersionID     string
 	Version       string
-	Serial        string
-	ProductKey    string
-	Fingerprint   string
 	TombstonedAt  string
 	TombstoneNote string
 }
@@ -683,24 +717,60 @@ func insertImageVariant(t *testing.T, store *Store, fixture imageVariantFixture)
 	if fixture.Version == "" {
 		fixture.Version = "2026.04.30-1"
 	}
-	if fixture.Serial == "" {
-		fixture.Serial = "20260430_1"
-	}
 	insertReleaseVersion(t, store, fixture.VersionID, fixture.Version)
 
 	_, err := store.db.ExecContext(context.Background(), `
 		INSERT INTO image_variants (
-			id, release_version_id, os, os_release, architecture, simplestreams_architecture, variant,
-			description, image_type, simplestreams_serial, simplestreams_product_key, incus_fingerprint,
+			id, release_version_id, os, os_release, architecture, variant, description,
 			published_at, tombstoned_at, tombstone_reason, created_at, updated_at
 		)
 		VALUES (
-			?, ?, 'ubuntu', 'noble', 'x86_64', 'amd64', 'default',
-			'Ubuntu Noble base VM image', 'virtual-machine', ?, ?, ?,
+			?, ?, 'ubuntu', 'noble', 'x86_64', 'default', 'Ubuntu Noble base VM image',
 			'2026-04-30T10:00:00Z', ?, ?, '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
 		)
-	`, fixture.ID, fixture.VersionID, fixture.Serial, fixture.ProductKey, fixture.Fingerprint,
-		nullableString(fixture.TombstonedAt), nullableString(fixture.TombstoneNote))
+	`, fixture.ID, fixture.VersionID, nullableString(fixture.TombstonedAt), nullableString(fixture.TombstoneNote))
+	require.NoError(t, err)
+}
+
+func insertTestImageVariantFormat(t *testing.T, store *Store, id string, variantID string, digest string) {
+	t.Helper()
+
+	insertCASBlob(t, store, digest, "cas/sha256/"+digest[:2]+"/"+digest, 456)
+	_, err := store.db.ExecContext(context.Background(), `
+		INSERT INTO image_variant_formats (
+			id, image_variant_id, format, blob_algorithm, blob_digest, source_sha256,
+			source_filename, published_at, created_at, updated_at
+		)
+		VALUES (
+			?, ?, 'qcow2', 'sha256', ?, ?, 'disk.qcow2',
+			'2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
+		)
+	`, id, variantID, digest, "source-"+digest)
+	require.NoError(t, err)
+}
+
+func insertTestIncusMaterialization(
+	t *testing.T,
+	store *Store,
+	id string,
+	formatID string,
+	metadataDigest string,
+	productKey string,
+) {
+	t.Helper()
+
+	insertCASBlob(t, store, metadataDigest, "cas/sha256/"+metadataDigest[:2]+"/"+metadataDigest, 123)
+	_, err := store.db.ExecContext(context.Background(), `
+		INSERT INTO incus_image_materializations (
+			id, image_format_id, metadata_blob_algorithm, metadata_blob_digest,
+			metadata_source_sha256, simplestreams_architecture, simplestreams_serial,
+			simplestreams_product_key, incus_fingerprint, published_at, created_at, updated_at
+		)
+		VALUES (
+			?, ?, 'sha256', ?, ?, 'amd64', '20260430_1', ?, ?,
+			'2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
+		)
+	`, id, formatID, metadataDigest, "source-"+metadataDigest, productKey, "fingerprint-"+id)
 	require.NoError(t, err)
 }
 
@@ -735,26 +805,26 @@ func insertPublicationJob(t *testing.T, store *Store, id string, state string) {
 
 	_, err := store.db.ExecContext(context.Background(), `
 		INSERT INTO publication_jobs (
-			id, state, release_name, version, os, architecture, variant, staging_path,
+			id, state, release_name, version, os, architecture, variant, format, staging_path,
 			publish_metadata_json, created_at, updated_at
 		)
 		VALUES (
-			?, ?, 'ubuntu-base', '2026.04.30-1', 'ubuntu', 'x86_64', 'default', ?,
+			?, ?, 'ubuntu-base', '2026.04.30-1', 'ubuntu', 'x86_64', 'default', 'qcow2', ?,
 			'{}', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
 		)
 	`, id, state, "staging/jobs/"+id)
 	require.NoError(t, err)
 }
 
-func insertPublicationJobArtifact(t *testing.T, store *Store, jobID string) {
+func insertPublicationJobUpload(t *testing.T, store *Store, jobID string) {
 	t.Helper()
 
 	_, err := store.db.ExecContext(context.Background(), `
-		INSERT INTO publication_job_artifacts (
-			job_id, artifact_type, source_filename, staging_path, source_sha256, size_bytes
+		INSERT INTO publication_job_uploads (
+			job_id, format, source_filename, staging_path, source_sha256, size_bytes
 		)
-		VALUES (?, 'incus_metadata', 'incus.tar.xz', ?, 'sha256-source', 123)
-	`, jobID, "staging/jobs/"+jobID+"/incus.tar.xz")
+		VALUES (?, 'qcow2', 'disk.qcow2', ?, 'sha256-source', 123)
+	`, jobID, "staging/jobs/"+jobID+"/disk.qcow2")
 	require.NoError(t, err)
 }
 
@@ -762,48 +832,20 @@ func insertCASBlob(t *testing.T, store *Store, digest string, path string, size 
 	t.Helper()
 
 	_, err := store.db.ExecContext(context.Background(), `
-		INSERT INTO cas_blobs (algorithm, digest, size_bytes, cas_path, created_at)
+		INSERT OR IGNORE INTO cas_blobs (algorithm, digest, size_bytes, cas_path, created_at)
 		VALUES ('sha256', ?, ?, ?, '2026-04-30T10:00:00Z')
 	`, digest, size, path)
-	require.NoError(t, err)
-}
-
-func insertImageVariantArtifact(
-	t *testing.T,
-	store *Store,
-	variantID string,
-	artifactType string,
-	digest string,
-	itemName string,
-	ftype string,
-) {
-	t.Helper()
-
-	_, err := store.db.ExecContext(context.Background(), `
-		INSERT INTO image_variant_artifacts (
-			image_variant_id, artifact_type, blob_algorithm, blob_digest, source_sha256,
-			simplestreams_item_name, simplestreams_ftype
-		)
-		VALUES (?, ?, 'sha256', ?, ?, ?, ?)
-	`, variantID, artifactType, digest, "source-"+digest, itemName, ftype)
 	require.NoError(t, err)
 }
 
 func insertAliasGuardFixtures(t *testing.T, store *Store) {
 	t.Helper()
 
+	insertImageVariant(t, store, imageVariantFixture{ID: "img_alias_current"})
 	insertImageVariant(t, store, imageVariantFixture{
-		ID:          "img_alias_current",
-		ProductKey:  "imgsvr:alias-current",
-		Fingerprint: "fingerprint-alias-current",
-	})
-	insertImageVariant(t, store, imageVariantFixture{
-		ID:          "img_alias_next",
-		VersionID:   "rv_20260430_2",
-		Version:     "2026.04.30-2",
-		Serial:      "20260430_2",
-		ProductKey:  "imgsvr:alias-next",
-		Fingerprint: "fingerprint-alias-next",
+		ID:        "img_alias_next",
+		VersionID: "rv_20260430_2",
+		Version:   "2026.04.30-2",
 	})
 	insertAlias(t, store, "alias_version", "2026.04.30-1", "version", "rv_20260430_1")
 	insertAlias(t, store, "alias_stable", "stable", "mutable", "rv_20260430_1")
