@@ -1,15 +1,18 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 
 	"github.com/felixge/httpsnoop"
 
 	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/telemetry"
+	"github.com/meigma/imgsrv/internal/upload"
 )
 
 const (
@@ -29,6 +32,14 @@ type HandlerOptions struct {
 
 	// CASStore opens immutable blobs for direct HTTP serving.
 	CASStore cas.Store
+
+	// PublicationUploads accepts publisher image uploads. Nil leaves POST /api/images scaffolded.
+	PublicationUploads PublicationUploadService
+}
+
+// PublicationUploadService accepts publisher image uploads.
+type PublicationUploadService interface {
+	Accept(context.Context, *multipart.Reader) (upload.AcceptedUpload, error)
 }
 
 // Problem describes an RFC 9457 problem detail response.
@@ -52,7 +63,11 @@ type Problem struct {
 // NewHandler constructs the v1 HTTP API routes.
 func NewHandler(options HandlerOptions) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/images", notImplemented)
+	if options.PublicationUploads != nil {
+		mux.HandleFunc("POST /api/images", createImage(options.PublicationUploads))
+	} else {
+		mux.HandleFunc("POST /api/images", notImplemented)
+	}
 	mux.HandleFunc("GET /api/images/{image_variant_id}", notImplemented)
 	mux.HandleFunc("GET /api/jobs/{job_id}", notImplemented)
 	mux.HandleFunc("GET /streams/v1/index.json", notImplemented)

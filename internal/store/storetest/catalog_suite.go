@@ -185,6 +185,42 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		assert.True(t, failed.FinishedAt.Equal(failedAt))
 	})
 
+	t.Run("jobs create with accepted upload atomically", func(t *testing.T) {
+		repo := harness.NewRepository(t)
+		ctx := context.Background()
+		identity := testIdentity("2026.04.30-atomic", "x86_64")
+		createInput := testCreateJobInput("job_atomic_upload", identity)
+		uploadInput := testRecordPublicationJobUploadInput(t, createInput.ID)
+
+		job, err := repo.CreatePublicationJobWithUpload(ctx, catalog.CreatePublicationJobWithUploadInput{
+			Job:    createInput,
+			Upload: uploadInput.Upload,
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, createInput.ID, job.ID)
+		assert.Equal(t, catalog.JobQueued, job.State)
+		assert.Equal(t, catalog.JobPhaseReceived, job.Phase)
+		require.Len(t, job.Uploads, 1)
+		assert.Equal(t, uploadInput.Upload, job.Uploads[0])
+
+		found, err := repo.GetPublicationJob(ctx, createInput.ID)
+		require.NoError(t, err)
+		require.Len(t, found.Uploads, 1)
+		assert.Equal(t, uploadInput.Upload, found.Uploads[0])
+
+		_, err = repo.CreatePublicationJobWithUpload(ctx, catalog.CreatePublicationJobWithUploadInput{
+			Job:    testCreateJobInput("job_atomic_duplicate", identity),
+			Upload: testRecordPublicationJobUploadInput(t, "job_atomic_duplicate").Upload,
+		})
+		require.Error(t, err)
+		require.ErrorIs(t, err, catalog.ErrActivePublication)
+
+		_, err = repo.GetPublicationJob(ctx, "job_atomic_duplicate")
+		require.Error(t, err)
+		require.ErrorIs(t, err, catalog.ErrNotFound)
+	})
+
 	t.Run("missing records return not found", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()

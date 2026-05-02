@@ -71,21 +71,7 @@ func (store *Store) CreatePublicationJob(
 			CreatedAt:       input.CreatedAt,
 			UpdatedAt:       input.CreatedAt,
 		}),
-		sqlStatement(`
-			INSERT INTO publication_jobs (
-				job_id, release_name, version, os, architecture, variant, format, publish_metadata_json
-			)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		`,
-			input.ID,
-			input.Identity.ReleaseName,
-			input.Identity.Version,
-			input.Identity.OS,
-			input.Identity.Architecture,
-			input.Identity.Variant,
-			input.Format,
-			input.PublishMetadataJSON,
-		),
+		insertPublicationJobStatement(input),
 	})
 	if err != nil {
 		activeErr, activeCheckErr := store.activePublicationExists(ctx, activeKey)
@@ -97,6 +83,51 @@ func (store *Store) CreatePublicationJob(
 	}
 
 	return store.GetPublicationJob(ctx, input.ID)
+}
+
+// CreatePublicationJobWithUpload creates a queued publication job and records its accepted upload atomically.
+func (store *Store) CreatePublicationJobWithUpload(
+	ctx context.Context,
+	input catalog.CreatePublicationJobWithUploadInput,
+) (catalog.PublicationJob, error) {
+	if err := input.Validate(); err != nil {
+		return catalog.PublicationJob{}, err
+	}
+
+	activeKey := input.Job.ActiveKey()
+	active, err := store.activePublicationExists(ctx, activeKey)
+	if err != nil {
+		return catalog.PublicationJob{}, err
+	}
+	if active {
+		return catalog.PublicationJob{}, activePublicationError(input.Job.Identity, input.Job.Format)
+	}
+
+	_, err = store.client.execute(ctx, true, []statement{
+		insertJobStatement(catalog.Job{
+			ID:              input.Job.ID,
+			Kind:            catalog.JobKindPublication,
+			State:           catalog.JobQueued,
+			Phase:           catalog.JobPhaseReceived,
+			ProgressPercent: 0,
+			ActiveKey:       activeKey,
+			StagingPath:     input.Job.StagingPath,
+			CreatedAt:       input.Job.CreatedAt,
+			UpdatedAt:       input.Job.CreatedAt,
+		}),
+		insertPublicationJobStatement(input.Job),
+		insertPublicationJobUploadStatement(input.Job.ID, input.Upload),
+	})
+	if err != nil {
+		activeErr, activeCheckErr := store.activePublicationExists(ctx, activeKey)
+		if activeCheckErr == nil && activeErr {
+			return catalog.PublicationJob{}, activePublicationError(input.Job.Identity, input.Job.Format)
+		}
+
+		return catalog.PublicationJob{}, mapRqliteConflict(err, "create publication job with upload")
+	}
+
+	return store.GetPublicationJob(ctx, input.Job.ID)
 }
 
 // RecordPublicationJobUpload records a staged upload for a publication job.
@@ -297,6 +328,40 @@ func insertJobStatement(job catalog.Job) statement {
 		job.StagingPath,
 		formatTimestamp(job.CreatedAt),
 		formatTimestamp(job.UpdatedAt),
+	)
+}
+
+func insertPublicationJobStatement(input catalog.CreatePublicationJobInput) statement {
+	return sqlStatement(`
+		INSERT INTO publication_jobs (
+			job_id, release_name, version, os, architecture, variant, format, publish_metadata_json
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`,
+		input.ID,
+		input.Identity.ReleaseName,
+		input.Identity.Version,
+		input.Identity.OS,
+		input.Identity.Architecture,
+		input.Identity.Variant,
+		input.Format,
+		input.PublishMetadataJSON,
+	)
+}
+
+func insertPublicationJobUploadStatement(jobID catalog.JobID, upload catalog.PublicationJobUpload) statement {
+	return sqlStatement(`
+		INSERT INTO publication_job_uploads (
+			job_id, format, source_filename, staging_path, source_sha256, size_bytes
+		)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`,
+		jobID,
+		upload.Format,
+		upload.SourceFilename,
+		upload.StagingPath,
+		upload.SourceSHA256.String(),
+		upload.SizeBytes,
 	)
 }
 
