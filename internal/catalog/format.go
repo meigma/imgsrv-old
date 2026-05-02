@@ -27,8 +27,8 @@ func (format ImageFormat) Validate() error {
 	}
 }
 
-// JobUpload describes a staged format upload associated with a publication job.
-type JobUpload struct {
+// PublicationJobUpload describes a staged format upload associated with a publication job.
+type PublicationJobUpload struct {
 	// Format identifies the staged image format.
 	Format ImageFormat
 
@@ -46,7 +46,7 @@ type JobUpload struct {
 }
 
 // Validate verifies that the staged upload is complete enough to record.
-func (upload JobUpload) Validate() error {
+func (upload PublicationJobUpload) Validate() error {
 	if err := upload.Format.Validate(); err != nil {
 		return err
 	}
@@ -66,17 +66,17 @@ func (upload JobUpload) Validate() error {
 	return nil
 }
 
-// RecordJobUploadInput records one staged format upload for a publication job.
-type RecordJobUploadInput struct {
+// RecordPublicationJobUploadInput records one staged format upload for a publication job.
+type RecordPublicationJobUploadInput struct {
 	// JobID identifies the publication job.
 	JobID JobID
 
 	// Upload is the staged format upload to record.
-	Upload JobUpload
+	Upload PublicationJobUpload
 }
 
 // Validate verifies the record-upload input.
-func (input RecordJobUploadInput) Validate() error {
+func (input RecordPublicationJobUploadInput) Validate() error {
 	if err := input.JobID.Validate(); err != nil {
 		return err
 	}

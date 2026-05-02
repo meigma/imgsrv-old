@@ -77,7 +77,9 @@ GET  /api/jobs/{job_id}
 It does not hold the request open while validation, hashing, fingerprint
 calculation, CAS promotion, and catalog publication run.
 
-`GET /api/jobs/{job_id}` returns publication progress and failure details.
+`GET /api/jobs/{job_id}` is the generic job lookup surface. For publication
+jobs, the response includes publication-specific identity, accepted upload, and
+result details in job-kind-specific data.
 
 Published images and formats are read back through the direct-download API:
 
@@ -91,23 +93,30 @@ GET /api/images/{release}/{version-or-alias}/{os}/{architecture}/{variant}/forma
 If `{version-or-alias}` is mutable, responses include the resolved immutable
 release version.
 
-## Publication Jobs
+## Jobs
 
-Publication runs asynchronously after upload. V1 keeps the worker in the same Go
-binary as the API server, with one active publication by default and durable job
-state in SQLite.
+Publication runs asynchronously after upload as the first durable job kind. V1
+keeps the worker in the same Go binary as the API server, with one active
+publication by default and durable job state in SQLite.
 
 Expected job states are:
+
+- `queued`
+- `running`
+- `succeeded`
+- `failed`
+
+Publication jobs expose progress detail through these phases:
 
 - `received`
 - `validating`
 - `packaging`
 - `publishing`
 - `published`
-- `failed`
 
-These states are an architectural contract for resumability and client feedback,
-not a requirement that every internal implementation step has its own subsystem.
+The generic state is the durable execution contract. The phase is workflow
+detail for resumability and client feedback, not a requirement that every
+internal implementation step has its own subsystem.
 
 ## Publication Flow
 
@@ -121,21 +130,22 @@ The publication flow is:
 5. Store finalized blobs in CAS.
 6. Create or find the release and release version, insert or reuse the concrete
    image variant and format, insert the optional Incus materialization, apply
-   release-version aliases, and update the job in one
-   SQLite transaction.
-7. Mark the job `published`.
+   release-version aliases, store the publication result IDs, and mark the
+   generic job `succeeded` with phase `published` in one SQLite transaction.
 
-Only `published` records may appear in generated read responses. If any step
-fails, the previous published catalog remains intact and the job is marked
+Only committed catalog records may appear in generated read responses. If any
+step fails, the previous published catalog remains intact and the job is marked
 `failed` with enough detail for a publisher to understand whether retry or
 manual cleanup is appropriate.
 
 ## Idempotency And Conflicts
 
-The tuple `(release_name, version, os, architecture, variant, format)`
-identifies one active publication job. The tuple without `format` identifies the
-logical image variant. The pair `(release_name, version)` identifies the logical
-release version that can carry multiple concrete variants.
+The generic job table carries an `active_key` concurrency hook. For
+publication, the active key is an unambiguous encoding of `(release_name,
+version, os, architecture, variant, format)` and identifies one active
+publication job. The tuple without `format` identifies the logical image
+variant. The pair `(release_name, version)` identifies the logical release
+version that can carry multiple concrete variants.
 
 Uploading the same concrete tuple with the same content should be idempotent and
 return the existing variant or job record. Uploading the same tuple with

@@ -55,10 +55,13 @@ func validatePublicationJobForCompletion(
 	job catalog.PublicationJob,
 	input catalog.CompletePublicationInput,
 ) error {
+	if job.Kind != catalog.JobKindPublication {
+		return fmt.Errorf("%w: job %q is not a publication job", catalog.ErrConflict, input.JobID)
+	}
 	if job.State == catalog.JobFailed {
 		return fmt.Errorf("%w: publication job %q already failed", catalog.ErrConflict, input.JobID)
 	}
-	if job.State == catalog.JobPublished {
+	if job.State == catalog.JobSucceeded {
 		return fmt.Errorf("%w: publication job %q already published", catalog.ErrConflict, input.JobID)
 	}
 	if job.Identity != input.Variant.Identity {
@@ -120,7 +123,8 @@ func (store *Store) completeExistingPublication(
 	statements = append(statements, aliasStatements...)
 	statements = append(
 		statements,
-		markJobPublishedStatement(
+		updatePublicationJobResultStatement(input.JobID, existing.ID, publishedFormat.ID),
+		markPublicationJobSucceededStatement(
 			input.JobID,
 			existing.ID,
 			publishedFormat.ID,
@@ -175,7 +179,8 @@ func (store *Store) insertNewPublication(
 	statements = append(statements, aliasStatements...)
 	statements = append(
 		statements,
-		markJobPublishedStatement(
+		updatePublicationJobResultStatement(input.JobID, input.Variant.ID, input.Format.ID),
+		markPublicationJobSucceededStatement(
 			input.JobID,
 			input.Variant.ID,
 			input.Format.ID,
@@ -569,7 +574,7 @@ func insertIncusMaterializationStatement(
 	)
 }
 
-func markJobPublishedStatement(
+func markPublicationJobSucceededStatement(
 	jobID catalog.JobID,
 	variantID catalog.ImageVariantID,
 	formatID catalog.ImageVariantFormatID,
@@ -578,28 +583,32 @@ func markJobPublishedStatement(
 	completedAt time.Time,
 ) statement {
 	return sqlStatement(`
-		UPDATE publication_jobs
+		UPDATE jobs
 		SET
 			state = ?,
+			phase = ?,
 			progress_percent = 100,
-			image_variant_id = ?,
-			image_format_id = ?,
 			failure_message = NULL,
 			updated_at = ?,
 			finished_at = ?
 		WHERE id = ?
-			AND release_name = ?
-			AND version = ?
-			AND os = ?
-			AND architecture = ?
-			AND variant = ?
-			AND format = ?
-			AND (image_variant_id IS NULL OR image_variant_id = ?)
-			AND (image_format_id IS NULL OR image_format_id = ?)
+			AND state NOT IN ('succeeded', 'failed')
+			AND EXISTS (
+				SELECT 1
+				FROM publication_jobs
+				WHERE publication_jobs.job_id = jobs.id
+					AND publication_jobs.release_name = ?
+					AND publication_jobs.version = ?
+					AND publication_jobs.os = ?
+					AND publication_jobs.architecture = ?
+					AND publication_jobs.variant = ?
+					AND publication_jobs.format = ?
+					AND publication_jobs.image_variant_id = ?
+					AND publication_jobs.image_format_id = ?
+			)
 	`,
-		catalog.JobPublished,
-		variantID,
-		formatID,
+		catalog.JobSucceeded,
+		catalog.JobPhasePublished,
 		formatTimestamp(completedAt),
 		formatTimestamp(completedAt),
 		jobID,
@@ -627,7 +636,7 @@ func (store *Store) requirePublicationCompleted(ctx context.Context, result resu
 	if err != nil {
 		return err
 	}
-	if publicationJobTerminal(job.State) {
+	if jobTerminal(job.State) {
 		return fmt.Errorf("%w: publication job %q is already terminal", catalog.ErrConflict, jobID)
 	}
 

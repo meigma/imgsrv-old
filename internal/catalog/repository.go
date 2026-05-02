@@ -2,13 +2,19 @@ package catalog
 
 import "context"
 
-// JobRepository persists publication job state.
+// JobRepository persists generic job state.
 type JobRepository interface {
+	GetJob(context.Context, JobID) (Job, error)
+	SetJobState(context.Context, SetJobStateInput) (Job, error)
+	FailJob(context.Context, FailJobInput) (Job, error)
+	ListIncompleteJobs(context.Context) ([]Job, error)
+}
+
+// PublicationJobRepository persists publication-specific job state.
+type PublicationJobRepository interface {
 	CreatePublicationJob(context.Context, CreatePublicationJobInput) (PublicationJob, error)
-	RecordJobUpload(context.Context, RecordJobUploadInput) (JobUpload, error)
+	RecordPublicationJobUpload(context.Context, RecordPublicationJobUploadInput) (PublicationJobUpload, error)
 	GetPublicationJob(context.Context, JobID) (PublicationJob, error)
-	SetPublicationJobState(context.Context, SetPublicationJobStateInput) (PublicationJob, error)
-	FailPublicationJob(context.Context, FailPublicationJobInput) (PublicationJob, error)
 	ListIncompletePublicationJobs(context.Context) ([]PublicationJob, error)
 }
 
@@ -31,6 +37,7 @@ type PublicationRepository interface {
 // Repository groups the catalog operations needed by application adapters.
 type Repository interface {
 	JobRepository
+	PublicationJobRepository
 	VariantRepository
 	ProjectionRepository
 	PublicationRepository

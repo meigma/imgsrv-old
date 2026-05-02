@@ -70,10 +70,13 @@ func validatePublicationJobForCompletion(
 	job catalog.PublicationJob,
 	input catalog.CompletePublicationInput,
 ) error {
+	if job.Kind != catalog.JobKindPublication {
+		return fmt.Errorf("%w: job %q is not a publication job", catalog.ErrConflict, input.JobID)
+	}
 	if job.State == catalog.JobFailed {
 		return fmt.Errorf("%w: publication job %q already failed", catalog.ErrConflict, input.JobID)
 	}
-	if job.State == catalog.JobPublished {
+	if job.State == catalog.JobSucceeded {
 		return fmt.Errorf("%w: publication job %q already published", catalog.ErrConflict, input.JobID)
 	}
 	if job.Identity != input.Variant.Identity {
@@ -128,7 +131,14 @@ func completeExistingPublication(
 	); err != nil {
 		return catalog.ImageVariant{}, err
 	}
-	if err := markJobPublished(ctx, tx, input.JobID, existing.ID, publishedFormat.ID, input.CompletedAt); err != nil {
+	if err := completePublicationJob(
+		ctx,
+		tx,
+		input.JobID,
+		existing.ID,
+		publishedFormat.ID,
+		input.CompletedAt,
+	); err != nil {
 		return catalog.ImageVariant{}, err
 	}
 
@@ -165,7 +175,14 @@ func insertNewPublication(
 	); err != nil {
 		return catalog.ImageVariant{}, err
 	}
-	if err := markJobPublished(ctx, tx, input.JobID, input.Variant.ID, input.Format.ID, input.CompletedAt); err != nil {
+	if err := completePublicationJob(
+		ctx,
+		tx,
+		input.JobID,
+		input.Variant.ID,
+		input.Format.ID,
+		input.CompletedAt,
+	); err != nil {
 		return catalog.ImageVariant{}, err
 	}
 
@@ -445,7 +462,7 @@ func insertIncusMaterialization(
 	return nil
 }
 
-func markJobPublished(
+func completePublicationJob(
 	ctx context.Context,
 	tx *sql.Tx,
 	jobID catalog.JobID,
@@ -453,30 +470,33 @@ func markJobPublished(
 	formatID catalog.ImageVariantFormatID,
 	completedAt time.Time,
 ) error {
+	if err := updatePublicationJobResult(ctx, tx, jobID, variantID, formatID); err != nil {
+		return err
+	}
+
 	result, err := tx.ExecContext(ctx, `
-		UPDATE publication_jobs
+		UPDATE jobs
 		SET
 			state = ?,
+			phase = ?,
 			progress_percent = 100,
-			image_variant_id = ?,
-			image_format_id = ?,
 			failure_message = NULL,
 			updated_at = ?,
 			finished_at = ?
 		WHERE id = ?
+			AND state NOT IN ('succeeded', 'failed')
 	`,
-		catalog.JobPublished,
-		variantID,
-		formatID,
+		catalog.JobSucceeded,
+		catalog.JobPhasePublished,
 		formatTimestamp(completedAt),
 		formatTimestamp(completedAt),
 		jobID,
 	)
 	if err != nil {
-		return fmt.Errorf("mark publication job published: %w", err)
+		return fmt.Errorf("mark publication job succeeded: %w", err)
 	}
 
-	return requireAffected(result, "publication job")
+	return requireAffected(result, "job")
 }
 
 func samePublishedVariantMetadata(existing catalog.ImageVariant, requested catalog.ImageVariant) bool {

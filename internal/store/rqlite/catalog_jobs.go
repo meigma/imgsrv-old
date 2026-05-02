@@ -9,34 +9,39 @@ import (
 	"github.com/meigma/imgsrv/internal/catalog"
 )
 
-const publicationJobColumns = `
-	id, state, progress_percent, release_name, version, os, architecture, variant, format, staging_path,
-	publish_metadata_json, image_variant_id, image_format_id, failure_message, created_at, updated_at,
-	started_at, finished_at
+const jobColumns = `
+	id, kind, state, phase, progress_percent, active_key, staging_path,
+	failure_message, created_at, updated_at, started_at, finished_at
 `
 
-const publicationJobSelectColumns = `
-	publication_jobs.id AS id,
-	publication_jobs.state AS state,
-	publication_jobs.progress_percent AS progress_percent,
+const jobSelectColumns = `
+	jobs.id AS id,
+	jobs.kind AS kind,
+	jobs.state AS state,
+	jobs.phase AS phase,
+	jobs.progress_percent AS progress_percent,
+	jobs.active_key AS active_key,
+	jobs.staging_path AS staging_path,
+	jobs.failure_message AS failure_message,
+	jobs.created_at AS created_at,
+	jobs.updated_at AS updated_at,
+	jobs.started_at AS started_at,
+	jobs.finished_at AS finished_at
+`
+
+const publicationJobSelectColumns = jobSelectColumns + `,
 	publication_jobs.release_name AS release_name,
 	publication_jobs.version AS version,
 	publication_jobs.os AS os,
 	publication_jobs.architecture AS architecture,
 	publication_jobs.variant AS variant,
 	publication_jobs.format AS format,
-	publication_jobs.staging_path AS staging_path,
 	publication_jobs.publish_metadata_json AS publish_metadata_json,
 	publication_jobs.image_variant_id AS image_variant_id,
-	publication_jobs.image_format_id AS image_format_id,
-	publication_jobs.failure_message AS failure_message,
-	publication_jobs.created_at AS created_at,
-	publication_jobs.updated_at AS updated_at,
-	publication_jobs.started_at AS started_at,
-	publication_jobs.finished_at AS finished_at
+	publication_jobs.image_format_id AS image_format_id
 `
 
-// CreatePublicationJob creates a durable received publication job.
+// CreatePublicationJob creates a durable queued publication job.
 func (store *Store) CreatePublicationJob(
 	ctx context.Context,
 	input catalog.CreatePublicationJobInput,
@@ -45,7 +50,8 @@ func (store *Store) CreatePublicationJob(
 		return catalog.PublicationJob{}, err
 	}
 
-	active, err := store.activePublicationExists(ctx, input.Identity, input.Format)
+	activeKey := input.ActiveKey()
+	active, err := store.activePublicationExists(ctx, activeKey)
 	if err != nil {
 		return catalog.PublicationJob{}, err
 	}
@@ -53,28 +59,36 @@ func (store *Store) CreatePublicationJob(
 		return catalog.PublicationJob{}, activePublicationError(input.Identity, input.Format)
 	}
 
-	_, err = store.client.execute(ctx, false, []statement{sqlStatement(`
-		INSERT INTO publication_jobs (
-			id, state, progress_percent, release_name, version, os, architecture, variant, format, staging_path,
-			publish_metadata_json, created_at, updated_at
-		)
-		VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`,
-		input.ID,
-		catalog.JobReceived,
-		input.Identity.ReleaseName,
-		input.Identity.Version,
-		input.Identity.OS,
-		input.Identity.Architecture,
-		input.Identity.Variant,
-		input.Format,
-		input.StagingPath,
-		input.PublishMetadataJSON,
-		formatTimestamp(input.CreatedAt),
-		formatTimestamp(input.CreatedAt),
-	)})
+	_, err = store.client.execute(ctx, true, []statement{
+		insertJobStatement(catalog.Job{
+			ID:              input.ID,
+			Kind:            catalog.JobKindPublication,
+			State:           catalog.JobQueued,
+			Phase:           catalog.JobPhaseReceived,
+			ProgressPercent: 0,
+			ActiveKey:       activeKey,
+			StagingPath:     input.StagingPath,
+			CreatedAt:       input.CreatedAt,
+			UpdatedAt:       input.CreatedAt,
+		}),
+		sqlStatement(`
+			INSERT INTO publication_jobs (
+				job_id, release_name, version, os, architecture, variant, format, publish_metadata_json
+			)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`,
+			input.ID,
+			input.Identity.ReleaseName,
+			input.Identity.Version,
+			input.Identity.OS,
+			input.Identity.Architecture,
+			input.Identity.Variant,
+			input.Format,
+			input.PublishMetadataJSON,
+		),
+	})
 	if err != nil {
-		activeErr, activeCheckErr := store.activePublicationExists(ctx, input.Identity, input.Format)
+		activeErr, activeCheckErr := store.activePublicationExists(ctx, activeKey)
 		if activeCheckErr == nil && activeErr {
 			return catalog.PublicationJob{}, activePublicationError(input.Identity, input.Format)
 		}
@@ -85,24 +99,25 @@ func (store *Store) CreatePublicationJob(
 	return store.GetPublicationJob(ctx, input.ID)
 }
 
-// RecordJobUpload records a staged upload for a publication job.
-func (store *Store) RecordJobUpload(
+// RecordPublicationJobUpload records a staged upload for a publication job.
+func (store *Store) RecordPublicationJobUpload(
 	ctx context.Context,
-	input catalog.RecordJobUploadInput,
-) (catalog.JobUpload, error) {
+	input catalog.RecordPublicationJobUploadInput,
+) (catalog.PublicationJobUpload, error) {
 	if err := input.Validate(); err != nil {
-		return catalog.JobUpload{}, err
+		return catalog.PublicationJobUpload{}, err
 	}
 
 	results, err := store.client.execute(ctx, false, []statement{sqlStatement(`
 		INSERT INTO publication_job_uploads (
 			job_id, format, source_filename, staging_path, source_sha256, size_bytes
 		)
-		SELECT id, ?, ?, ?, ?, ?
+		SELECT publication_jobs.job_id, ?, ?, ?, ?, ?
 		FROM publication_jobs
-		WHERE id = ?
-			AND format = ?
-			AND state NOT IN ('published', 'failed')
+		JOIN jobs ON jobs.id = publication_jobs.job_id
+		WHERE publication_jobs.job_id = ?
+			AND publication_jobs.format = ?
+			AND jobs.state NOT IN ('succeeded', 'failed')
 	`,
 		input.Upload.Format,
 		input.Upload.SourceFilename,
@@ -113,13 +128,22 @@ func (store *Store) RecordJobUpload(
 		input.Upload.Format,
 	)})
 	if err != nil {
-		return catalog.JobUpload{}, mapRqliteConflict(err, "record job upload")
+		return catalog.PublicationJobUpload{}, mapRqliteConflict(err, "record publication job upload")
 	}
 	if err := store.requireUploadRecorded(ctx, results[0], input.JobID); err != nil {
-		return catalog.JobUpload{}, err
+		return catalog.PublicationJobUpload{}, err
 	}
 
 	return input.Upload, nil
+}
+
+// GetJob returns a generic job by ID.
+func (store *Store) GetJob(ctx context.Context, id catalog.JobID) (catalog.Job, error) {
+	if err := id.Validate(); err != nil {
+		return catalog.Job{}, err
+	}
+
+	return store.getJob(ctx, id)
 }
 
 // GetPublicationJob returns a publication job by ID.
@@ -131,27 +155,29 @@ func (store *Store) GetPublicationJob(ctx context.Context, id catalog.JobID) (ca
 	return store.getPublicationJob(ctx, id)
 }
 
-// SetPublicationJobState updates the durable state and progress for a publication job.
-func (store *Store) SetPublicationJobState(
+// SetJobState updates the durable state and progress for a job.
+func (store *Store) SetJobState(
 	ctx context.Context,
-	input catalog.SetPublicationJobStateInput,
-) (catalog.PublicationJob, error) {
+	input catalog.SetJobStateInput,
+) (catalog.Job, error) {
 	if err := input.Validate(); err != nil {
-		return catalog.PublicationJob{}, err
+		return catalog.Job{}, err
 	}
 
 	results, err := store.client.execute(ctx, false, []statement{sqlStatement(`
-		UPDATE publication_jobs
+		UPDATE jobs
 		SET
 			state = ?,
+			phase = ?,
 			progress_percent = ?,
 			updated_at = ?,
 			started_at = COALESCE(?, started_at),
 			finished_at = COALESCE(?, finished_at)
 		WHERE id = ?
-			AND state NOT IN ('published', 'failed')
+			AND state NOT IN ('succeeded', 'failed')
 	`,
 		input.State,
+		input.Phase,
 		input.ProgressPercent,
 		formatTimestamp(input.UpdatedAt),
 		formatOptionalTimestamp(input.StartedAt),
@@ -159,33 +185,30 @@ func (store *Store) SetPublicationJobState(
 		input.ID,
 	)})
 	if err != nil {
-		return catalog.PublicationJob{}, fmt.Errorf("update publication job state: %w", err)
+		return catalog.Job{}, fmt.Errorf("update job state: %w", err)
 	}
-	if err := store.requireAffected(ctx, results[0], input.ID, "publication job"); err != nil {
-		return catalog.PublicationJob{}, err
+	if err := store.requireAffected(ctx, results[0], input.ID, "job"); err != nil {
+		return catalog.Job{}, err
 	}
 
-	return store.GetPublicationJob(ctx, input.ID)
+	return store.GetJob(ctx, input.ID)
 }
 
-// FailPublicationJob marks a publication job failed with a caller-facing failure message.
-func (store *Store) FailPublicationJob(
-	ctx context.Context,
-	input catalog.FailPublicationJobInput,
-) (catalog.PublicationJob, error) {
+// FailJob marks a job failed with a caller-facing failure message.
+func (store *Store) FailJob(ctx context.Context, input catalog.FailJobInput) (catalog.Job, error) {
 	if err := input.Validate(); err != nil {
-		return catalog.PublicationJob{}, err
+		return catalog.Job{}, err
 	}
 
 	results, err := store.client.execute(ctx, false, []statement{sqlStatement(`
-		UPDATE publication_jobs
+		UPDATE jobs
 		SET
 			state = ?,
 			failure_message = ?,
 			updated_at = ?,
 			finished_at = ?
 		WHERE id = ?
-			AND state NOT IN ('published', 'failed')
+			AND state NOT IN ('succeeded', 'failed')
 	`,
 		catalog.JobFailed,
 		input.FailureMessage,
@@ -194,22 +217,47 @@ func (store *Store) FailPublicationJob(
 		input.ID,
 	)})
 	if err != nil {
-		return catalog.PublicationJob{}, fmt.Errorf("fail publication job: %w", err)
+		return catalog.Job{}, fmt.Errorf("fail job: %w", err)
 	}
-	if err := store.requireAffected(ctx, results[0], input.ID, "publication job"); err != nil {
-		return catalog.PublicationJob{}, err
+	if err := store.requireAffected(ctx, results[0], input.ID, "job"); err != nil {
+		return catalog.Job{}, err
 	}
 
-	return store.GetPublicationJob(ctx, input.ID)
+	return store.GetJob(ctx, input.ID)
 }
 
-// ListIncompletePublicationJobs returns unfinished jobs in creation order.
+// ListIncompleteJobs returns unfinished jobs in creation order.
+func (store *Store) ListIncompleteJobs(ctx context.Context) ([]catalog.Job, error) {
+	rows, err := store.client.queryWeak(ctx, `
+		SELECT `+jobSelectColumns+`
+		FROM jobs
+		WHERE jobs.state IN ('queued', 'running')
+		ORDER BY jobs.created_at, jobs.id
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list incomplete jobs: %w", err)
+	}
+
+	jobs := make([]catalog.Job, 0, len(rows))
+	for _, row := range rows {
+		job, err := scanJob(row)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+
+	return jobs, nil
+}
+
+// ListIncompletePublicationJobs returns unfinished publication jobs in creation order.
 func (store *Store) ListIncompletePublicationJobs(ctx context.Context) ([]catalog.PublicationJob, error) {
 	rows, err := store.client.queryWeak(ctx, `
 		SELECT `+publicationJobSelectColumns+`
 		FROM publication_jobs
-		WHERE publication_jobs.state IN ('received', 'validating', 'packaging', 'publishing')
-		ORDER BY publication_jobs.created_at, publication_jobs.id
+		JOIN jobs ON jobs.id = publication_jobs.job_id
+		WHERE jobs.state IN ('queued', 'running')
+		ORDER BY jobs.created_at, jobs.id
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("list incomplete publication jobs: %w", err)
@@ -221,7 +269,7 @@ func (store *Store) ListIncompletePublicationJobs(ctx context.Context) ([]catalo
 		if err != nil {
 			return nil, err
 		}
-		uploads, err := store.listJobUploads(ctx, job.ID)
+		uploads, err := store.listPublicationJobUploads(ctx, job.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -232,11 +280,48 @@ func (store *Store) ListIncompletePublicationJobs(ctx context.Context) ([]catalo
 	return jobs, nil
 }
 
+func insertJobStatement(job catalog.Job) statement {
+	return sqlStatement(`
+		INSERT INTO jobs (
+			id, kind, state, phase, progress_percent, active_key, staging_path,
+			created_at, updated_at
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`,
+		job.ID,
+		job.Kind,
+		job.State,
+		job.Phase,
+		job.ProgressPercent,
+		job.ActiveKey,
+		job.StagingPath,
+		formatTimestamp(job.CreatedAt),
+		formatTimestamp(job.UpdatedAt),
+	)
+}
+
+func (store *Store) getJob(ctx context.Context, id catalog.JobID) (catalog.Job, error) {
+	rows, err := store.client.query(ctx, `
+		SELECT `+jobColumns+`
+		FROM jobs
+		WHERE id = ?
+	`, id)
+	if err != nil {
+		return catalog.Job{}, fmt.Errorf("get job: %w", err)
+	}
+	if len(rows) == 0 {
+		return catalog.Job{}, fmt.Errorf("%w: job", catalog.ErrNotFound)
+	}
+
+	return scanJob(rows[0])
+}
+
 func (store *Store) getPublicationJob(ctx context.Context, id catalog.JobID) (catalog.PublicationJob, error) {
 	rows, err := store.client.query(ctx, `
-		SELECT `+publicationJobColumns+`
+		SELECT `+publicationJobSelectColumns+`
 		FROM publication_jobs
-		WHERE id = ?
+		JOIN jobs ON jobs.id = publication_jobs.job_id
+		WHERE publication_jobs.job_id = ?
 	`, id)
 	if err != nil {
 		return catalog.PublicationJob{}, fmt.Errorf("get publication job: %w", err)
@@ -249,7 +334,7 @@ func (store *Store) getPublicationJob(ctx context.Context, id catalog.JobID) (ca
 	if err != nil {
 		return catalog.PublicationJob{}, err
 	}
-	uploads, err := store.listJobUploads(ctx, id)
+	uploads, err := store.listPublicationJobUploads(ctx, id)
 	if err != nil {
 		return catalog.PublicationJob{}, err
 	}
@@ -258,86 +343,112 @@ func (store *Store) getPublicationJob(ctx context.Context, id catalog.JobID) (ca
 	return job, nil
 }
 
-//nolint:funlen // Scanning persisted job columns explicitly keeps column mapping auditable.
-func scanPublicationJob(row map[string]any) (catalog.PublicationJob, error) {
-	var job catalog.PublicationJob
+func scanJob(row map[string]any) (catalog.Job, error) {
+	var job catalog.Job
 	var err error
 
 	if job.ID, err = jobIDValue(row, "id"); err != nil {
-		return catalog.PublicationJob{}, err
+		return catalog.Job{}, err
 	}
+	kind, err := stringValue(row, "kind")
+	if err != nil {
+		return catalog.Job{}, err
+	}
+	job.Kind = catalog.JobKind(kind)
 	state, err := stringValue(row, "state")
 	if err != nil {
-		return catalog.PublicationJob{}, err
+		return catalog.Job{}, err
 	}
 	job.State = catalog.JobState(state)
+	phase, err := stringValue(row, "phase")
+	if err != nil {
+		return catalog.Job{}, err
+	}
+	job.Phase = catalog.JobPhase(phase)
 	if job.ProgressPercent, err = intValue(row, "progress_percent"); err != nil {
+		return catalog.Job{}, err
+	}
+	if job.ActiveKey, err = stringValue(row, "active_key"); err != nil {
+		return catalog.Job{}, err
+	}
+	if job.StagingPath, err = stringValue(row, "staging_path"); err != nil {
+		return catalog.Job{}, err
+	}
+	if job.FailureMessage, err = optionalStringValue(row, "failure_message"); err != nil {
+		return catalog.Job{}, err
+	}
+	createdAt, err := stringValue(row, "created_at")
+	if err != nil {
+		return catalog.Job{}, err
+	}
+	if job.CreatedAt, err = parseTimestamp(createdAt); err != nil {
+		return catalog.Job{}, err
+	}
+	updatedAt, err := stringValue(row, "updated_at")
+	if err != nil {
+		return catalog.Job{}, err
+	}
+	if job.UpdatedAt, err = parseTimestamp(updatedAt); err != nil {
+		return catalog.Job{}, err
+	}
+	if job.StartedAt, err = optionalTimestampValue(row, "started_at"); err != nil {
+		return catalog.Job{}, err
+	}
+	if job.FinishedAt, err = optionalTimestampValue(row, "finished_at"); err != nil {
+		return catalog.Job{}, err
+	}
+
+	return job, nil
+}
+
+func scanPublicationJob(row map[string]any) (catalog.PublicationJob, error) {
+	var publicationJob catalog.PublicationJob
+	var err error
+
+	if publicationJob.Job, err = scanJob(row); err != nil {
 		return catalog.PublicationJob{}, err
 	}
-	if job.Identity.ReleaseName, err = stringValue(row, "release_name"); err != nil {
+	if publicationJob.Identity.ReleaseName, err = stringValue(row, "release_name"); err != nil {
 		return catalog.PublicationJob{}, err
 	}
-	if job.Identity.Version, err = stringValue(row, "version"); err != nil {
+	if publicationJob.Identity.Version, err = stringValue(row, "version"); err != nil {
 		return catalog.PublicationJob{}, err
 	}
-	if job.Identity.OS, err = stringValue(row, "os"); err != nil {
+	if publicationJob.Identity.OS, err = stringValue(row, "os"); err != nil {
 		return catalog.PublicationJob{}, err
 	}
-	if job.Identity.Architecture, err = stringValue(row, "architecture"); err != nil {
+	if publicationJob.Identity.Architecture, err = stringValue(row, "architecture"); err != nil {
 		return catalog.PublicationJob{}, err
 	}
-	if job.Identity.Variant, err = stringValue(row, "variant"); err != nil {
+	if publicationJob.Identity.Variant, err = stringValue(row, "variant"); err != nil {
 		return catalog.PublicationJob{}, err
 	}
 	format, err := stringValue(row, "format")
 	if err != nil {
 		return catalog.PublicationJob{}, err
 	}
-	job.Format = catalog.ImageFormat(format)
-	if job.StagingPath, err = stringValue(row, "staging_path"); err != nil {
-		return catalog.PublicationJob{}, err
-	}
-	if job.PublishMetadataJSON, err = stringValue(row, "publish_metadata_json"); err != nil {
+	publicationJob.Format = catalog.ImageFormat(format)
+	if publicationJob.PublishMetadataJSON, err = stringValue(row, "publish_metadata_json"); err != nil {
 		return catalog.PublicationJob{}, err
 	}
 	imageID, err := optionalStringValue(row, "image_variant_id")
 	if err != nil {
 		return catalog.PublicationJob{}, err
 	}
-	job.ImageVariantID = catalog.ImageVariantID(imageID)
+	publicationJob.ImageVariantID = catalog.ImageVariantID(imageID)
 	formatID, err := optionalStringValue(row, "image_format_id")
 	if err != nil {
 		return catalog.PublicationJob{}, err
 	}
-	job.ImageFormatID = catalog.ImageVariantFormatID(formatID)
-	if job.FailureMessage, err = optionalStringValue(row, "failure_message"); err != nil {
-		return catalog.PublicationJob{}, err
-	}
-	createdAt, err := stringValue(row, "created_at")
-	if err != nil {
-		return catalog.PublicationJob{}, err
-	}
-	if job.CreatedAt, err = parseTimestamp(createdAt); err != nil {
-		return catalog.PublicationJob{}, err
-	}
-	updatedAt, err := stringValue(row, "updated_at")
-	if err != nil {
-		return catalog.PublicationJob{}, err
-	}
-	if job.UpdatedAt, err = parseTimestamp(updatedAt); err != nil {
-		return catalog.PublicationJob{}, err
-	}
-	if job.StartedAt, err = optionalTimestampValue(row, "started_at"); err != nil {
-		return catalog.PublicationJob{}, err
-	}
-	if job.FinishedAt, err = optionalTimestampValue(row, "finished_at"); err != nil {
-		return catalog.PublicationJob{}, err
-	}
+	publicationJob.ImageFormatID = catalog.ImageVariantFormatID(formatID)
 
-	return job, nil
+	return publicationJob, nil
 }
 
-func (store *Store) listJobUploads(ctx context.Context, id catalog.JobID) ([]catalog.JobUpload, error) {
+func (store *Store) listPublicationJobUploads(
+	ctx context.Context,
+	id catalog.JobID,
+) ([]catalog.PublicationJobUpload, error) {
 	rows, err := store.client.query(ctx, `
 		SELECT format, source_filename, staging_path, source_sha256, size_bytes
 		FROM publication_job_uploads
@@ -345,12 +456,12 @@ func (store *Store) listJobUploads(ctx context.Context, id catalog.JobID) ([]cat
 		ORDER BY format
 	`, id)
 	if err != nil {
-		return nil, fmt.Errorf("list job uploads: %w", err)
+		return nil, fmt.Errorf("list publication job uploads: %w", err)
 	}
 
-	uploads := make([]catalog.JobUpload, 0, len(rows))
+	uploads := make([]catalog.PublicationJobUpload, 0, len(rows))
 	for _, row := range rows {
-		upload, err := scanJobUpload(row)
+		upload, err := scanPublicationJobUpload(row)
 		if err != nil {
 			return nil, err
 		}
@@ -360,60 +471,44 @@ func (store *Store) listJobUploads(ctx context.Context, id catalog.JobID) ([]cat
 	return uploads, nil
 }
 
-func scanJobUpload(row map[string]any) (catalog.JobUpload, error) {
-	var upload catalog.JobUpload
+func scanPublicationJobUpload(row map[string]any) (catalog.PublicationJobUpload, error) {
+	var upload catalog.PublicationJobUpload
 	var err error
 
 	format, err := stringValue(row, "format")
 	if err != nil {
-		return catalog.JobUpload{}, err
+		return catalog.PublicationJobUpload{}, err
 	}
 	upload.Format = catalog.ImageFormat(format)
 	if upload.SourceFilename, err = stringValue(row, "source_filename"); err != nil {
-		return catalog.JobUpload{}, err
+		return catalog.PublicationJobUpload{}, err
 	}
 	if upload.StagingPath, err = stringValue(row, "staging_path"); err != nil {
-		return catalog.JobUpload{}, err
+		return catalog.PublicationJobUpload{}, err
 	}
 	sourceSHA256, err := stringValue(row, "source_sha256")
 	if err != nil {
-		return catalog.JobUpload{}, err
+		return catalog.PublicationJobUpload{}, err
 	}
 	upload.SourceSHA256, err = cas.ParseSHA256Digest(sourceSHA256)
 	if err != nil {
-		return catalog.JobUpload{}, fmt.Errorf("parse job upload source digest: %w", err)
+		return catalog.PublicationJobUpload{}, fmt.Errorf("parse publication job upload source digest: %w", err)
 	}
 	if upload.SizeBytes, err = int64Value(row, "size_bytes"); err != nil {
-		return catalog.JobUpload{}, err
+		return catalog.PublicationJobUpload{}, err
 	}
 
 	return upload, nil
 }
 
-func (store *Store) activePublicationExists(
-	ctx context.Context,
-	identity catalog.VariantIdentity,
-	format catalog.ImageFormat,
-) (bool, error) {
+func (store *Store) activePublicationExists(ctx context.Context, activeKey string) (bool, error) {
 	rows, err := store.client.query(ctx, `
 		SELECT COUNT(*) AS count
-		FROM publication_jobs
-		WHERE
-			release_name = ?
-			AND version = ?
-			AND os = ?
-			AND architecture = ?
-			AND variant = ?
-			AND format = ?
-			AND state IN ('received', 'validating', 'packaging', 'publishing')
-	`,
-		identity.ReleaseName,
-		identity.Version,
-		identity.OS,
-		identity.Architecture,
-		identity.Variant,
-		format,
-	)
+		FROM jobs
+		WHERE kind = ?
+			AND active_key = ?
+			AND state IN ('queued', 'running')
+	`, catalog.JobKindPublication, activeKey)
 	if err != nil {
 		return false, fmt.Errorf("check active publication: %w", err)
 	}
@@ -430,15 +525,7 @@ func (store *Store) activePublicationExists(
 }
 
 func activePublicationError(identity catalog.VariantIdentity, format catalog.ImageFormat) error {
-	return fmt.Errorf("%w: %s/%s/%s/%s/%s/%s",
-		catalog.ErrActivePublication,
-		identity.ReleaseName,
-		identity.Version,
-		identity.OS,
-		identity.Architecture,
-		identity.Variant,
-		format,
-	)
+	return fmt.Errorf("%w: %s", catalog.ErrActivePublication, catalog.PublicationActiveKey(identity, format))
 }
 
 func (store *Store) requireUploadRecorded(ctx context.Context, result result, jobID catalog.JobID) error {
@@ -450,23 +537,18 @@ func (store *Store) requireUploadRecorded(ctx context.Context, result result, jo
 		return nil
 	}
 
-	existing, err := store.GetPublicationJob(ctx, jobID)
+	existing, err := store.GetJob(ctx, jobID)
 	if err != nil {
 		return err
 	}
-	if publicationJobTerminal(existing.State) {
-		return fmt.Errorf("%w: publication job %q is already terminal", catalog.ErrConflict, jobID)
+	if jobTerminal(existing.State) {
+		return fmt.Errorf("%w: job %q is already terminal", catalog.ErrConflict, jobID)
 	}
 
 	return fmt.Errorf("%w: publication job", catalog.ErrNotFound)
 }
 
-func (store *Store) requireAffected(
-	ctx context.Context,
-	result result,
-	id catalog.JobID,
-	resource string,
-) error {
+func (store *Store) requireAffected(ctx context.Context, result result, id catalog.JobID, resource string) error {
 	affected, err := resultRowsAffected(result)
 	if err != nil {
 		return err
@@ -475,22 +557,22 @@ func (store *Store) requireAffected(
 		return nil
 	}
 
-	existing, getErr := store.GetPublicationJob(ctx, id)
+	existing, getErr := store.GetJob(ctx, id)
 	if getErr != nil {
 		if errors.Is(getErr, catalog.ErrNotFound) {
 			return fmt.Errorf("%w: %s", catalog.ErrNotFound, resource)
 		}
 		return getErr
 	}
-	if publicationJobTerminal(existing.State) {
-		return fmt.Errorf("%w: publication job %q is already terminal", catalog.ErrConflict, id)
+	if jobTerminal(existing.State) {
+		return fmt.Errorf("%w: job %q is already terminal", catalog.ErrConflict, id)
 	}
 
 	return fmt.Errorf("%w: %s", catalog.ErrNotFound, resource)
 }
 
-func publicationJobTerminal(state catalog.JobState) bool {
-	return state == catalog.JobPublished || state == catalog.JobFailed
+func jobTerminal(state catalog.JobState) bool {
+	return state == catalog.JobSucceeded || state == catalog.JobFailed
 }
 
 func jobIDValue(row map[string]any, column string) (catalog.JobID, error) {
@@ -500,4 +582,26 @@ func jobIDValue(row map[string]any, column string) (catalog.JobID, error) {
 	}
 
 	return catalog.JobID(value), nil
+}
+
+func updatePublicationJobResultStatement(
+	jobID catalog.JobID,
+	variantID catalog.ImageVariantID,
+	formatID catalog.ImageVariantFormatID,
+) statement {
+	return sqlStatement(`
+		UPDATE publication_jobs
+		SET
+			image_variant_id = ?,
+			image_format_id = ?
+		WHERE job_id = ?
+			AND (image_variant_id IS NULL OR image_variant_id = ?)
+			AND (image_format_id IS NULL OR image_format_id = ?)
+	`,
+		variantID,
+		formatID,
+		jobID,
+		variantID,
+		formatID,
+	)
 }

@@ -53,7 +53,9 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 
 		job, err := repo.CreatePublicationJob(ctx, testCreateJobInput("job_active_one", identity))
 		require.NoError(t, err)
-		assert.Equal(t, catalog.JobReceived, job.State)
+		assert.Equal(t, catalog.JobKindPublication, job.Kind)
+		assert.Equal(t, catalog.JobQueued, job.State)
+		assert.Equal(t, catalog.JobPhaseReceived, job.Phase)
 		assert.Equal(t, identity, job.Identity)
 		assert.Equal(t, 0, job.ProgressPercent)
 
@@ -64,6 +66,73 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		otherArch := testIdentity("2026.04.30-1", "aarch64")
 		_, err = repo.CreatePublicationJob(ctx, testCreateJobInput("job_active_arm64", otherArch))
 		require.NoError(t, err)
+
+		slashRelease := catalog.VariantIdentity{
+			ReleaseName:  "a/b",
+			Version:      "c",
+			OS:           "ubuntu",
+			Architecture: "x86_64",
+			Variant:      "default",
+		}
+		slashVersion := catalog.VariantIdentity{
+			ReleaseName:  "a",
+			Version:      "b/c",
+			OS:           "ubuntu",
+			Architecture: "x86_64",
+			Variant:      "default",
+		}
+		_, err = repo.CreatePublicationJob(ctx, testCreateJobInput("job_active_slash_release", slashRelease))
+		require.NoError(t, err)
+		_, err = repo.CreatePublicationJob(ctx, testCreateJobInput("job_active_slash_version", slashVersion))
+		require.NoError(t, err)
+	})
+
+	t.Run("generic jobs can be looked up and listed independently of publication details", func(t *testing.T) {
+		repo := harness.NewRepository(t)
+		ctx := context.Background()
+		queued := createCatalogJob(t, repo, "job_generic_queued", testIdentity("2026.04.30-1", "x86_64"))
+		running := createCatalogJob(t, repo, "job_generic_running", testIdentity("2026.04.30-2", "x86_64"))
+		succeeded := createCatalogJob(t, repo, "job_generic_succeeded", testIdentity("2026.04.30-3", "x86_64"))
+		failed := createCatalogJob(t, repo, "job_generic_failed", testIdentity("2026.04.30-4", "x86_64"))
+
+		_, err := repo.SetJobState(ctx, catalog.SetJobStateInput{
+			ID:              running.ID,
+			State:           catalog.JobRunning,
+			Phase:           catalog.JobPhaseValidating,
+			ProgressPercent: 10,
+			UpdatedAt:       testTime().Add(time.Minute),
+		})
+		require.NoError(t, err)
+		_, err = repo.CompletePublication(
+			ctx,
+			testCompletePublicationInput(
+				t,
+				succeeded.ID,
+				"img_generic_succeeded",
+				succeeded.Identity,
+				"generic_succeeded",
+			),
+		)
+		require.NoError(t, err)
+		_, err = repo.FailJob(ctx, catalog.FailJobInput{
+			ID:             failed.ID,
+			FailureMessage: "invalid metadata",
+			FailedAt:       testTime().Add(2 * time.Minute),
+		})
+		require.NoError(t, err)
+
+		generic, err := repo.GetJob(ctx, queued.ID)
+		require.NoError(t, err)
+		assert.Equal(t, queued.ID, generic.ID)
+		assert.Equal(t, catalog.JobKindPublication, generic.Kind)
+		assert.Equal(t, catalog.JobQueued, generic.State)
+		assert.Equal(t, catalog.JobPhaseReceived, generic.Phase)
+
+		jobs, err := repo.ListIncompleteJobs(ctx)
+		require.NoError(t, err)
+		require.Len(t, jobs, 2)
+		assert.Equal(t, queued.ID, jobs[0].ID)
+		assert.Equal(t, running.ID, jobs[1].ID)
 	})
 
 	t.Run("jobs record uploads and terminal state", func(t *testing.T) {
@@ -72,9 +141,9 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		job := createCatalogJob(t, repo, "job_progress", testIdentity("2026.04.30-1", "x86_64"))
 		startedAt := testTime().Add(time.Minute)
 
-		upload, err := repo.RecordJobUpload(ctx, catalog.RecordJobUploadInput{
+		upload, err := repo.RecordPublicationJobUpload(ctx, catalog.RecordPublicationJobUploadInput{
 			JobID: job.ID,
-			Upload: catalog.JobUpload{
+			Upload: catalog.PublicationJobUpload{
 				Format:         catalog.ImageFormatQCOW2,
 				SourceFilename: "disk.qcow2",
 				StagingPath:    "staging/jobs/job_progress/disk.qcow2",
@@ -85,22 +154,26 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		require.NoError(t, err)
 		assert.Equal(t, catalog.ImageFormatQCOW2, upload.Format)
 
-		updated, err := repo.SetPublicationJobState(ctx, catalog.SetPublicationJobStateInput{
+		updated, err := repo.SetJobState(ctx, catalog.SetJobStateInput{
 			ID:              job.ID,
-			State:           catalog.JobValidating,
+			State:           catalog.JobRunning,
+			Phase:           catalog.JobPhaseValidating,
 			ProgressPercent: 25,
 			UpdatedAt:       startedAt,
 			StartedAt:       &startedAt,
 		})
 		require.NoError(t, err)
-		assert.Equal(t, catalog.JobValidating, updated.State)
+		assert.Equal(t, catalog.JobRunning, updated.State)
+		assert.Equal(t, catalog.JobPhaseValidating, updated.Phase)
 		assert.Equal(t, 25, updated.ProgressPercent)
 		require.NotNil(t, updated.StartedAt)
 		assert.True(t, updated.StartedAt.Equal(startedAt))
-		require.Len(t, updated.Uploads, 1)
+		withUploads, err := repo.GetPublicationJob(ctx, job.ID)
+		require.NoError(t, err)
+		require.Len(t, withUploads.Uploads, 1)
 
 		failedAt := testTime().Add(2 * time.Minute)
-		failed, err := repo.FailPublicationJob(ctx, catalog.FailPublicationJobInput{
+		failed, err := repo.FailJob(ctx, catalog.FailJobInput{
 			ID:             job.ID,
 			FailureMessage: "digest mismatch",
 			FailedAt:       failedAt,
@@ -124,7 +197,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		require.Error(t, err)
 		require.ErrorIs(t, err, catalog.ErrNotFound)
 
-		_, err = repo.RecordJobUpload(ctx, testRecordJobUploadInput(t, "missing_job"))
+		_, err = repo.RecordPublicationJobUpload(ctx, testRecordPublicationJobUploadInput(t, "missing_job"))
 		require.Error(t, err)
 		require.ErrorIs(t, err, catalog.ErrNotFound)
 	})
@@ -137,16 +210,18 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		published := createCatalogJob(t, repo, "job_published", testIdentity("2026.04.30-3", "x86_64"))
 		failed := createCatalogJob(t, repo, "job_failed", testIdentity("2026.04.30-4", "x86_64"))
 
-		_, err := repo.SetPublicationJobState(ctx, catalog.SetPublicationJobStateInput{
+		_, err := repo.SetJobState(ctx, catalog.SetJobStateInput{
 			ID:              validating.ID,
-			State:           catalog.JobValidating,
+			State:           catalog.JobRunning,
+			Phase:           catalog.JobPhaseValidating,
 			ProgressPercent: 10,
 			UpdatedAt:       testTime().Add(time.Minute),
 		})
 		require.NoError(t, err)
-		_, err = repo.SetPublicationJobState(ctx, catalog.SetPublicationJobStateInput{
+		_, err = repo.SetJobState(ctx, catalog.SetJobStateInput{
 			ID:              published.ID,
-			State:           catalog.JobPublishing,
+			State:           catalog.JobRunning,
+			Phase:           catalog.JobPhasePublishing,
 			ProgressPercent: 90,
 			UpdatedAt:       testTime().Add(2 * time.Minute),
 		})
@@ -156,7 +231,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 			testCompletePublicationInput(t, published.ID, "img_published", published.Identity, "published"),
 		)
 		require.NoError(t, err)
-		_, err = repo.FailPublicationJob(ctx, catalog.FailPublicationJobInput{
+		_, err = repo.FailJob(ctx, catalog.FailJobInput{
 			ID:             failed.ID,
 			FailureMessage: "invalid metadata",
 			FailedAt:       testTime().Add(3 * time.Minute),
@@ -187,16 +262,17 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		)
 		require.NoError(t, err)
 
-		_, err = repo.SetPublicationJobState(ctx, catalog.SetPublicationJobStateInput{
+		_, err = repo.SetJobState(ctx, catalog.SetJobStateInput{
 			ID:              published.ID,
-			State:           catalog.JobPublishing,
+			State:           catalog.JobRunning,
+			Phase:           catalog.JobPhasePublishing,
 			ProgressPercent: 50,
 			UpdatedAt:       testTime().Add(time.Minute),
 		})
 		require.Error(t, err)
 		require.ErrorIs(t, err, catalog.ErrConflict)
 
-		_, err = repo.RecordJobUpload(ctx, testRecordJobUploadInput(t, published.ID))
+		_, err = repo.RecordPublicationJobUpload(ctx, testRecordPublicationJobUploadInput(t, published.ID))
 		require.Error(t, err)
 		require.ErrorIs(t, err, catalog.ErrConflict)
 	})
@@ -222,7 +298,8 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 
 		job, err := repo.GetPublicationJob(ctx, "job_publish")
 		require.NoError(t, err)
-		assert.Equal(t, catalog.JobPublished, job.State)
+		assert.Equal(t, catalog.JobSucceeded, job.State)
+		assert.Equal(t, catalog.JobPhasePublished, job.Phase)
 		assert.Equal(t, catalog.ImageVariantID("img_publish"), job.ImageVariantID)
 		assert.Equal(t, input.Format.ID, job.ImageFormatID)
 		assert.Equal(t, 100, job.ProgressPercent)
@@ -630,12 +707,12 @@ func testCreateJobInput(id catalog.JobID, identity catalog.VariantIdentity) cata
 	}
 }
 
-func testRecordJobUploadInput(t *testing.T, jobID catalog.JobID) catalog.RecordJobUploadInput {
+func testRecordPublicationJobUploadInput(t *testing.T, jobID catalog.JobID) catalog.RecordPublicationJobUploadInput {
 	t.Helper()
 
-	return catalog.RecordJobUploadInput{
+	return catalog.RecordPublicationJobUploadInput{
 		JobID: jobID,
-		Upload: catalog.JobUpload{
+		Upload: catalog.PublicationJobUpload{
 			Format:         catalog.ImageFormatQCOW2,
 			SourceFilename: "disk.qcow2",
 			StagingPath:    "staging/jobs/" + string(jobID) + "/disk.qcow2",

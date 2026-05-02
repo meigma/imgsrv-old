@@ -56,7 +56,7 @@ The Go service owns:
 - authentication for write APIs
 - publish metadata and format validation
 - optional materialization generation
-- publication job state
+- generic job state and publication job details
 - CAS promotion
 - catalog mutation
 - generated simplestreams metadata

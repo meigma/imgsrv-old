@@ -97,7 +97,7 @@ func TestColumnValuesAcceptJSONNumbers(t *testing.T) {
 
 func TestMapRqliteConflictOnlyMapsConstraintErrors(t *testing.T) {
 	constraintErr := mapRqliteConflict(
-		statementError{index: 0, message: "UNIQUE constraint failed: publication_jobs.id"},
+		statementError{index: 0, message: "UNIQUE constraint failed: jobs.id"},
 		"create publication job",
 	)
 	require.Error(t, constraintErr)
