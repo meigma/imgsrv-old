@@ -10,12 +10,12 @@ import (
 )
 
 const jobColumns = `
-	id, kind, state, phase, progress_percent, active_key, staging_path,
+	id, kind, state, phase, progress_percent, active_key,
 	failure_message, created_at, updated_at, started_at, finished_at
 `
 
 const publicationJobColumns = `
-	jobs.id, jobs.kind, jobs.state, jobs.phase, jobs.progress_percent, jobs.active_key, jobs.staging_path,
+	jobs.id, jobs.kind, jobs.state, jobs.phase, jobs.progress_percent, jobs.active_key,
 	jobs.failure_message, jobs.created_at, jobs.updated_at, jobs.started_at, jobs.finished_at,
 	publication_jobs.release_name, publication_jobs.version, publication_jobs.os, publication_jobs.architecture,
 	publication_jobs.variant, publication_jobs.format, publication_jobs.publish_metadata_json,
@@ -41,7 +41,6 @@ func (store *Store) CreatePublicationJob(
 			Phase:           catalog.JobPhaseReceived,
 			ProgressPercent: 0,
 			ActiveKey:       activeKey,
-			StagingPath:     input.StagingPath,
 			CreatedAt:       input.CreatedAt,
 			UpdatedAt:       input.CreatedAt,
 		}); err != nil {
@@ -68,10 +67,10 @@ func (store *Store) CreatePublicationJob(
 	return job, nil
 }
 
-// CreatePublicationJobWithUpload creates a queued publication job and records its accepted upload atomically.
-func (store *Store) CreatePublicationJobWithUpload(
+// CreatePublicationJobWithSource creates a queued publication job and records its accepted source artifact atomically.
+func (store *Store) CreatePublicationJobWithSource(
 	ctx context.Context,
-	input catalog.CreatePublicationJobWithUploadInput,
+	input catalog.CreatePublicationJobWithSourceInput,
 ) (catalog.PublicationJob, error) {
 	if err := input.Validate(); err != nil {
 		return catalog.PublicationJob{}, err
@@ -87,7 +86,6 @@ func (store *Store) CreatePublicationJobWithUpload(
 			Phase:           catalog.JobPhaseReceived,
 			ProgressPercent: 0,
 			ActiveKey:       activeKey,
-			StagingPath:     input.Job.StagingPath,
 			CreatedAt:       input.Job.CreatedAt,
 			UpdatedAt:       input.Job.CreatedAt,
 		}); err != nil {
@@ -101,7 +99,7 @@ func (store *Store) CreatePublicationJobWithUpload(
 		if err := insertPublicationJobDetail(ctx, tx, input.Job); err != nil {
 			return err
 		}
-		if err := insertPublicationJobUploadRow(ctx, tx, input.Job.ID, input.Upload); err != nil {
+		if err := insertPublicationSourceArtifactRow(ctx, tx, input.Job.ID, input.Source); err != nil {
 			return err
 		}
 
@@ -117,46 +115,47 @@ func (store *Store) CreatePublicationJobWithUpload(
 	return job, nil
 }
 
-// RecordPublicationJobUpload records a staged upload for a publication job.
-func (store *Store) RecordPublicationJobUpload(
+// RecordPublicationSourceArtifact records an accepted source artifact for a publication job.
+func (store *Store) RecordPublicationSourceArtifact(
 	ctx context.Context,
-	input catalog.RecordPublicationJobUploadInput,
-) (catalog.PublicationJobUpload, error) {
+	input catalog.RecordPublicationSourceArtifactInput,
+) (catalog.AcceptedSourceArtifact, error) {
 	if err := input.Validate(); err != nil {
-		return catalog.PublicationJobUpload{}, err
+		return catalog.AcceptedSourceArtifact{}, err
 	}
 
 	result, err := store.db.ExecContext(ctx, `
-		INSERT INTO publication_job_uploads (
-			job_id, format, source_filename, staging_path, source_sha256, size_bytes
-		)
-		SELECT publication_jobs.job_id, ?, ?, ?, ?, ?
-		FROM publication_jobs
-		JOIN jobs ON jobs.id = publication_jobs.job_id
-		WHERE publication_jobs.job_id = ?
+			INSERT INTO publication_source_artifacts (
+				job_id, format, source_filename, source_location_kind, source_location_value, source_sha256, size_bytes
+			)
+			SELECT publication_jobs.job_id, ?, ?, ?, ?, ?, ?
+			FROM publication_jobs
+			JOIN jobs ON jobs.id = publication_jobs.job_id
+			WHERE publication_jobs.job_id = ?
 			AND publication_jobs.format = ?
 			AND jobs.state NOT IN ('succeeded', 'failed')
-	`,
-		input.Upload.Format,
-		input.Upload.SourceFilename,
-		input.Upload.StagingPath,
-		input.Upload.SourceSHA256.String(),
-		input.Upload.SizeBytes,
+		`,
+		input.Source.Format,
+		input.Source.SourceFilename,
+		input.Source.Location.Kind,
+		input.Source.Location.Value,
+		input.Source.SourceSHA256.String(),
+		input.Source.SizeBytes,
 		input.JobID,
-		input.Upload.Format,
+		input.Source.Format,
 	)
 	if err != nil {
-		return catalog.PublicationJobUpload{}, fmt.Errorf(
-			"%w: record publication job upload: %w",
+		return catalog.AcceptedSourceArtifact{}, fmt.Errorf(
+			"%w: record publication source artifact: %w",
 			catalog.ErrConflict,
 			err,
 		)
 	}
-	if err := requireUploadRecorded(ctx, store, result, input.JobID); err != nil {
-		return catalog.PublicationJobUpload{}, err
+	if err := requireSourceArtifactRecorded(ctx, store, result, input.JobID); err != nil {
+		return catalog.AcceptedSourceArtifact{}, err
 	}
 
-	return input.Upload, nil
+	return input.Source, nil
 }
 
 // GetJob returns a generic job by ID.
@@ -321,11 +320,11 @@ func (store *Store) ListIncompletePublicationJobs(ctx context.Context) ([]catalo
 		return nil, fmt.Errorf("close incomplete publication jobs rows: %w", err)
 	}
 	for index := range jobs {
-		uploads, err := listPublicationJobUploads(ctx, store.db, jobs[index].ID)
+		sources, err := listPublicationSourceArtifacts(ctx, store.db, jobs[index].ID)
 		if err != nil {
 			return nil, err
 		}
-		jobs[index].Uploads = uploads
+		jobs[index].Sources = sources
 	}
 
 	return jobs, nil
@@ -333,19 +332,18 @@ func (store *Store) ListIncompletePublicationJobs(ctx context.Context) ([]catalo
 
 func insertJob(ctx context.Context, q execer, job catalog.Job) error {
 	_, err := q.ExecContext(ctx, `
-		INSERT INTO jobs (
-			id, kind, state, phase, progress_percent, active_key, staging_path,
-			created_at, updated_at
-		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`,
+			INSERT INTO jobs (
+				id, kind, state, phase, progress_percent, active_key,
+				created_at, updated_at
+			)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`,
 		job.ID,
 		job.Kind,
 		job.State,
 		job.Phase,
 		job.ProgressPercent,
 		job.ActiveKey,
-		job.StagingPath,
 		formatTimestamp(job.CreatedAt),
 		formatTimestamp(job.UpdatedAt),
 	)
@@ -379,27 +377,28 @@ func insertPublicationJobDetail(ctx context.Context, q execer, input catalog.Cre
 	return nil
 }
 
-func insertPublicationJobUploadRow(
+func insertPublicationSourceArtifactRow(
 	ctx context.Context,
 	q execer,
 	jobID catalog.JobID,
-	upload catalog.PublicationJobUpload,
+	source catalog.AcceptedSourceArtifact,
 ) error {
 	_, err := q.ExecContext(ctx, `
-		INSERT INTO publication_job_uploads (
-			job_id, format, source_filename, staging_path, source_sha256, size_bytes
-		)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`,
+			INSERT INTO publication_source_artifacts (
+				job_id, format, source_filename, source_location_kind, source_location_value, source_sha256, size_bytes
+			)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`,
 		jobID,
-		upload.Format,
-		upload.SourceFilename,
-		upload.StagingPath,
-		upload.SourceSHA256.String(),
-		upload.SizeBytes,
+		source.Format,
+		source.SourceFilename,
+		source.Location.Kind,
+		source.Location.Value,
+		source.SourceSHA256.String(),
+		source.SizeBytes,
 	)
 	if err != nil {
-		return fmt.Errorf("%w: record publication job upload: %w", catalog.ErrConflict, err)
+		return fmt.Errorf("%w: record publication source artifact: %w", catalog.ErrConflict, err)
 	}
 
 	return nil
@@ -433,11 +432,11 @@ func getPublicationJob(ctx context.Context, q queryer, id catalog.JobID) (catalo
 		return catalog.PublicationJob{}, mapNotFound(err, "publication job")
 	}
 
-	uploads, err := listPublicationJobUploads(ctx, q, id)
+	sources, err := listPublicationSourceArtifacts(ctx, q, id)
 	if err != nil {
 		return catalog.PublicationJob{}, err
 	}
-	job.Uploads = uploads
+	job.Sources = sources
 
 	return job, nil
 }
@@ -446,7 +445,7 @@ func jobTerminal(state catalog.JobState) bool {
 	return state == catalog.JobSucceeded || state == catalog.JobFailed
 }
 
-func requireUploadRecorded(ctx context.Context, store *Store, result sql.Result, jobID catalog.JobID) error {
+func requireSourceArtifactRecorded(ctx context.Context, store *Store, result sql.Result, jobID catalog.JobID) error {
 	affected, err := result.RowsAffected()
 	if err != nil {
 		return fmt.Errorf("read affected rows: %w", err)
@@ -481,7 +480,6 @@ func scanJob(scanner rowScanner) (catalog.Job, error) {
 		&job.Phase,
 		&job.ProgressPercent,
 		&job.ActiveKey,
-		&job.StagingPath,
 		&failureMessage,
 		&createdAt,
 		&updatedAt,
@@ -563,47 +561,48 @@ func (scanner publicationJobScanner) Scan(dest ...any) error {
 	return scanner.scanner.Scan(allDest...)
 }
 
-func listPublicationJobUploads(
+func listPublicationSourceArtifacts(
 	ctx context.Context,
 	q queryer,
 	id catalog.JobID,
-) ([]catalog.PublicationJobUpload, error) {
+) ([]catalog.AcceptedSourceArtifact, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT format, source_filename, staging_path, source_sha256, size_bytes
-		FROM publication_job_uploads
-		WHERE job_id = ?
-		ORDER BY format
+			SELECT format, source_filename, source_location_kind, source_location_value, source_sha256, size_bytes
+			FROM publication_source_artifacts
+			WHERE job_id = ?
+			ORDER BY format
 	`, id)
 	if err != nil {
-		return nil, fmt.Errorf("list publication job uploads: %w", err)
+		return nil, fmt.Errorf("list publication source artifacts: %w", err)
 	}
 	defer rows.Close()
 
-	var uploads []catalog.PublicationJobUpload
+	var sources []catalog.AcceptedSourceArtifact
 	for rows.Next() {
-		var upload catalog.PublicationJobUpload
+		var source catalog.AcceptedSourceArtifact
 		var sourceSHA256 string
 		if err := rows.Scan(
-			&upload.Format,
-			&upload.SourceFilename,
-			&upload.StagingPath,
+			&source.Format,
+			&source.SourceFilename,
+			&source.Location.Kind,
+			&source.Location.Value,
 			&sourceSHA256,
-			&upload.SizeBytes,
+			&source.SizeBytes,
 		); err != nil {
-			return nil, fmt.Errorf("scan publication job upload: %w", err)
+			return nil, fmt.Errorf("scan publication source artifact: %w", err)
 		}
 		digest, err := cas.ParseSHA256Digest(sourceSHA256)
 		if err != nil {
-			return nil, fmt.Errorf("parse publication job upload source digest: %w", err)
+			return nil, fmt.Errorf("parse publication source artifact digest: %w", err)
 		}
-		upload.SourceSHA256 = digest
-		uploads = append(uploads, upload)
+		source.SourceSHA256 = digest
+		sources = append(sources, source)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list publication job uploads: %w", err)
+		return nil, fmt.Errorf("list publication source artifacts: %w", err)
 	}
 
-	return uploads, nil
+	return sources, nil
 }
 
 func activePublicationExistsOnConflict(ctx context.Context, q queryer, activeKey string) bool {

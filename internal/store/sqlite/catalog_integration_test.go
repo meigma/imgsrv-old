@@ -93,6 +93,14 @@ func TestCatalogRepositoryIntegration(t *testing.T) {
 	})
 }
 
+func TestIntakeRepositoryIntegration(t *testing.T) {
+	storetest.RunIntakeRepositorySuite(t, storetest.IntakeHarness{
+		NewRepository: func(t *testing.T) storetest.IntakeRepository {
+			return openTestStore(t)
+		},
+	})
+}
+
 func testSQLiteIntegrationTime() time.Time {
 	return time.Date(2026, 4, 30, 12, 0, 0, 0, time.UTC)
 }

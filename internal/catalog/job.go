@@ -66,7 +66,7 @@ func (state JobState) Incomplete() bool {
 type JobPhase string
 
 const (
-	// JobPhaseReceived means a publication upload was accepted and staged.
+	// JobPhaseReceived means a publication upload completed into an accepted source artifact.
 	JobPhaseReceived JobPhase = "received"
 
 	// JobPhaseValidating means publication validation work is in progress.
@@ -112,9 +112,6 @@ type Job struct {
 	// ActiveKey is the workflow-specific key used to prevent duplicate active work.
 	ActiveKey string
 
-	// StagingPath is the service-owned staging directory or file path for this job.
-	StagingPath string
-
 	// FailureMessage explains why a failed job stopped.
 	FailureMessage string
 
@@ -151,8 +148,8 @@ type PublicationJob struct {
 	// ImageFormatID is set after the job publishes an image format.
 	ImageFormatID ImageVariantFormatID
 
-	// Uploads are staged format uploads recorded for the publication job.
-	Uploads []PublicationJobUpload
+	// Sources are accepted source artifacts recorded for the publication job.
+	Sources []AcceptedSourceArtifact
 }
 
 // CreatePublicationJobInput creates a durable queued publication job.
@@ -166,9 +163,6 @@ type CreatePublicationJobInput struct {
 	// Format is the directly downloadable image format being published.
 	Format ImageFormat
 
-	// StagingPath is the service-owned staging path for this job.
-	StagingPath string
-
 	// PublishMetadataJSON is the original structured publish metadata.
 	PublishMetadataJSON string
 
@@ -176,13 +170,13 @@ type CreatePublicationJobInput struct {
 	CreatedAt time.Time
 }
 
-// CreatePublicationJobWithUploadInput creates a queued publication job and its accepted upload atomically.
-type CreatePublicationJobWithUploadInput struct {
+// CreatePublicationJobWithSourceInput creates a queued publication job and its accepted source artifact atomically.
+type CreatePublicationJobWithSourceInput struct {
 	// Job is the queued publication job to create.
 	Job CreatePublicationJobInput
 
-	// Upload is the staged upload accepted for the publication job.
-	Upload PublicationJobUpload
+	// Source is the accepted source artifact for the publication job.
+	Source AcceptedSourceArtifact
 }
 
 // Validate verifies the create-publication-job input.
@@ -196,9 +190,6 @@ func (input CreatePublicationJobInput) Validate() error {
 	if err := input.Format.Validate(); err != nil {
 		return err
 	}
-	if input.StagingPath == "" {
-		return fmt.Errorf("%w: staging path is required", ErrInvalid)
-	}
 	if input.PublishMetadataJSON == "" {
 		return fmt.Errorf("%w: publish metadata json is required", ErrInvalid)
 	}
@@ -209,16 +200,16 @@ func (input CreatePublicationJobInput) Validate() error {
 	return nil
 }
 
-// Validate verifies the atomic create-publication-job-with-upload input.
-func (input CreatePublicationJobWithUploadInput) Validate() error {
+// Validate verifies the atomic create-publication-job-with-source input.
+func (input CreatePublicationJobWithSourceInput) Validate() error {
 	if err := input.Job.Validate(); err != nil {
 		return err
 	}
-	if err := input.Upload.Validate(); err != nil {
-		return err
+	if input.Source.Format != input.Job.Format {
+		return fmt.Errorf("%w: source format must match publication job format", ErrInvalid)
 	}
-	if input.Upload.Format != input.Job.Format {
-		return fmt.Errorf("%w: upload format must match publication job format", ErrInvalid)
+	if err := input.Source.Validate(); err != nil {
+		return err
 	}
 
 	return nil

@@ -32,7 +32,8 @@ imgsvr
 data volume
     |
     +-- state/imgsvr.db
-    +-- staging/jobs/...
+    +-- uploads/tus/...
+    +-- working/jobs/...
     +-- cas/sha256/...
 
 download client
@@ -51,11 +52,11 @@ Incus client
 imgsvr
 ```
 
-`imgsvr` owns the publication decision. It validates uploads, stages files,
-computes format digests, generates Incus metadata and fingerprints when
-requested, promotes blobs into CAS, commits catalog state, generates
-simplestreams metadata, and serves artifact bytes through application-controlled
-download paths.
+`imgsvr` owns the publication decision. It tracks durable upload sessions,
+claims completed uploads into local working sources, computes format digests,
+generates Incus metadata and fingerprints when requested, writes blobs to the
+configured sink, commits catalog state, generates simplestreams metadata, and
+serves artifact bytes through application-controlled download paths.
 The application CAS storage contract is `internal/cas.Store`; the default
 deployment uses imgsrv's custom local filesystem adapter under the data volume.
 Explicit `--cas-blob-url` deployments can opt into Go CDK blob backends, but
@@ -110,12 +111,12 @@ image-format support are future evolution points, not v1 requirements.
 
 - [Publishing Architecture](./publishing.md)
   describes the write API, accepted inputs, generic job lookup surface,
-  publication job details, metadata responsibility, idempotency, aliases, and
-  security boundary.
+  durable upload sessions, publication job details, metadata responsibility,
+  idempotency, aliases, and security boundary.
 - [Catalog And Storage Architecture](./catalog-and-storage.md)
   describes release identity, immutable release versions and variants, aliases,
-  stored formats, materializations, tombstone delete, catalog state, staging,
-  and CAS layout.
+  stored formats, materializations, tombstone delete, catalog state, upload
+  scratch, working sources, and sink layout.
 - [Direct Download Architecture](./direct-download.md)
   describes semantic image lookup, format metadata, download URLs, direct
   streaming, backend redirects, and the relationship between API downloads and
@@ -127,5 +128,6 @@ image-format support are future evolution points, not v1 requirements.
   describes the runtime split between `imgsvr`, optional edge infrastructure,
   routing, HTTPS, server-mediated downloads, caching, and the scaling boundary.
 - [Lifecycle Architecture](./lifecycle.md)
-  describes generic job lifecycle state, publication phases, restart recovery,
-  failed jobs, authenticated delete, retention posture, and planned evolution.
+  describes upload-session lifecycle, the upload reconciler, generic job
+  lifecycle state, publication phases, restart recovery, failed jobs,
+  authenticated delete, retention posture, and planned evolution.

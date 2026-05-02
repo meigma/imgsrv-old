@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/meigma/imgsrv/internal/cas"
@@ -27,61 +28,100 @@ func (format ImageFormat) Validate() error {
 	}
 }
 
-// PublicationJobUpload describes a staged format upload associated with a publication job.
-type PublicationJobUpload struct {
-	// Format identifies the staged image format.
+// SourceLocationKind identifies the storage adapter that owns an accepted source artifact.
+type SourceLocationKind string
+
+const (
+	// SourceLocationLocalPath identifies a source artifact stored at a service-local filesystem path.
+	SourceLocationLocalPath SourceLocationKind = "local_path"
+)
+
+// Validate verifies that the source location kind is supported by the current catalog.
+func (kind SourceLocationKind) Validate() error {
+	switch kind {
+	case SourceLocationLocalPath:
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid source location kind %q", ErrInvalid, kind)
+	}
+}
+
+// SourceLocation identifies where an accepted source artifact is stored before CAS import.
+type SourceLocation struct {
+	// Kind identifies the storage adapter that owns the source artifact.
+	Kind SourceLocationKind
+
+	// Value is the adapter-specific location value.
+	Value string
+}
+
+// Validate verifies that the source location is complete enough to read.
+func (location SourceLocation) Validate() error {
+	if err := location.Kind.Validate(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(location.Value) == "" {
+		return fmt.Errorf("%w: source location value is required", ErrInvalid)
+	}
+
+	return nil
+}
+
+// AcceptedSourceArtifact describes a source artifact accepted for a publication job.
+type AcceptedSourceArtifact struct {
+	// Format identifies the accepted image format.
 	Format ImageFormat
 
 	// SourceFilename is the caller-provided filename.
 	SourceFilename string
 
-	// StagingPath is the service-owned staged file path.
-	StagingPath string
+	// Location identifies where the source artifact is stored before CAS import.
+	Location SourceLocation
 
 	// SourceSHA256 is the artifact digest of the staged source bytes.
 	SourceSHA256 cas.Digest
 
-	// SizeBytes is the staged upload size in bytes.
+	// SizeBytes is the accepted source size in bytes.
 	SizeBytes int64
 }
 
-// Validate verifies that the staged upload is complete enough to record.
-func (upload PublicationJobUpload) Validate() error {
-	if err := upload.Format.Validate(); err != nil {
+// Validate verifies that the accepted source artifact is complete enough to record.
+func (source AcceptedSourceArtifact) Validate() error {
+	if err := source.Format.Validate(); err != nil {
 		return err
 	}
-	if upload.SourceFilename == "" {
+	if source.SourceFilename == "" {
 		return fmt.Errorf("%w: source filename is required", ErrInvalid)
 	}
-	if upload.StagingPath == "" {
-		return fmt.Errorf("%w: staging path is required", ErrInvalid)
-	}
-	if err := validateDigest("source sha256", upload.SourceSHA256); err != nil {
+	if err := source.Location.Validate(); err != nil {
 		return err
 	}
-	if upload.SizeBytes < 0 {
+	if err := validateDigest("source sha256", source.SourceSHA256); err != nil {
+		return err
+	}
+	if source.SizeBytes < 0 {
 		return fmt.Errorf("%w: size bytes must be non-negative", ErrInvalid)
 	}
 
 	return nil
 }
 
-// RecordPublicationJobUploadInput records one staged format upload for a publication job.
-type RecordPublicationJobUploadInput struct {
+// RecordPublicationSourceArtifactInput records one accepted source artifact for a publication job.
+type RecordPublicationSourceArtifactInput struct {
 	// JobID identifies the publication job.
 	JobID JobID
 
-	// Upload is the staged format upload to record.
-	Upload PublicationJobUpload
+	// Source is the accepted source artifact to record.
+	Source AcceptedSourceArtifact
 }
 
-// Validate verifies the record-upload input.
-func (input RecordPublicationJobUploadInput) Validate() error {
+// Validate verifies the record-source-artifact input.
+func (input RecordPublicationSourceArtifactInput) Validate() error {
 	if err := input.JobID.Validate(); err != nil {
 		return err
 	}
 
-	return input.Upload.Validate()
+	return input.Source.Validate()
 }
 
 // ImageVariantFormat describes a directly downloadable format for an image variant.

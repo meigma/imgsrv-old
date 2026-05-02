@@ -73,13 +73,22 @@ GET  /api/jobs/{job_id}
 ```
 
 `POST /api/images` accepts publish metadata and image files. It returns
-`202 Accepted` after the upload is durably staged and a publication job exists.
+`202 Accepted` after the upload session completes into an accepted source
+artifact and a publication job exists.
 It does not hold the request open while validation, hashing, fingerprint
 calculation, CAS promotion, and catalog publication run.
 
 `GET /api/jobs/{job_id}` is the generic job lookup surface. For publication
-jobs, the response includes publication-specific identity, accepted upload, and
-result details in job-kind-specific data.
+jobs, the response includes publication-specific identity, accepted source
+metadata, and result details in job-kind-specific data.
+
+Resumable uploads add a durable upload-session boundary before publication
+jobs. A tus upload session is mutable transport state owned by `tusd`; the
+publication job is not created until imgsrv claims a completed upload into its
+working directory and records an accepted source artifact. Tus finish hooks may
+wake imgsrv to attempt that claim, but hooks are not the durable source of truth.
+The same claim path must also be safe to run from startup and periodic
+reconciliation.
 
 Published images and formats are read back through the direct-download API:
 
@@ -123,12 +132,15 @@ internal implementation step has its own subsystem.
 The publication flow is:
 
 1. Validate publish metadata and image files.
-2. Write uploaded files under a staging path.
-3. Compute the uploaded format digest.
-4. If requested, generate the Incus metadata blob and compute the Incus
+2. Create or resume a durable upload session for mutable upload transport.
+3. Let the upload backend write only to local upload scratch.
+4. Claim a completed upload into the imgsrv-owned local working directory and
+   record an accepted source artifact with a typed source location.
+5. Compute and record the accepted source digest from the working file.
+6. If requested, generate the Incus metadata blob and compute the Incus
    fingerprint from metadata plus `qcow2` bytes.
-5. Store finalized blobs in CAS.
-6. Create or find the release and release version, insert or reuse the concrete
+7. Store finalized blobs in CAS.
+8. Create or find the release and release version, insert or reuse the concrete
    image variant and format, insert the optional Incus materialization, apply
    release-version aliases, store the publication result IDs, and mark the
    generic job `succeeded` with phase `published` in one SQLite transaction.
@@ -137,6 +149,19 @@ Only committed catalog records may appear in generated read responses. If any
 step fails, the previous published catalog remains intact and the job is marked
 `failed` with enough detail for a publisher to understand whether retry or
 manual cleanup is appropriate.
+
+The storage boundary is intentionally three-stage: upload sessions are transport
+state, accepted source artifacts are durable internal source state with typed
+locations, and CAS blobs are immutable published-byte storage. Publication code
+should consume accepted source artifacts rather than treating local working
+or upload-backend paths as durable job fields.
+
+When resumable uploads are enabled, upload sessions and working sources are
+local-filesystem concerns. Remote storage is a publication sink, not the place
+where validation, packaging, or source digesting runs. A deployment may publish
+to local CAS, NFS, S3, or another supported sink after local processing, but v1
+does not mix upload-session processing across `tusd` object backends and imgsrv
+local working state.
 
 ## Idempotency And Conflicts
 

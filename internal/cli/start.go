@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -14,6 +15,7 @@ import (
 	"github.com/meigma/imgsrv/internal/catalog"
 	"github.com/meigma/imgsrv/internal/datadir"
 	"github.com/meigma/imgsrv/internal/httpapi"
+	"github.com/meigma/imgsrv/internal/intake"
 	rqlitestore "github.com/meigma/imgsrv/internal/store/rqlite"
 	sqlitestore "github.com/meigma/imgsrv/internal/store/sqlite"
 	"github.com/meigma/imgsrv/internal/telemetry"
@@ -51,10 +53,14 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 			if err != nil {
 				return closeStoresAfter(fmt.Errorf("open cas: %w", err), store, nil)
 			}
+			if prepareErr := prepareProcessingDirs(layout); prepareErr != nil {
+				return closeStoresAfter(prepareErr, store, casStore)
+			}
 
 			uploadService, err := upload.NewService(upload.Options{
 				Repository:     store,
-				StagingDir:     layout.StagingDir(),
+				UploadDir:      layout.UploadDir(),
+				WorkingDir:     layout.WorkingDir(),
 				MaxUploadBytes: config.GetInt64("max-upload-bytes"),
 			})
 			if err != nil {
@@ -104,7 +110,8 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 	}
 	command.Flags().String("listen", defaultListenAddress, "address for the HTTP server to listen on")
 	command.Flags().String("catalog-store", defaultCatalogStore, "catalog store backend: sqlite or rqlite")
-	command.Flags().String("data-dir", sqlitestore.DefaultDataDir, "directory for service state, staging, and CAS data")
+	command.Flags().
+		String("data-dir", sqlitestore.DefaultDataDir, "directory for service state, upload scratch, working files, and CAS data")
 	command.Flags().String("cas-blob-url", "", "Go CDK blob URL for immutable CAS storage")
 	command.Flags().Int64("max-upload-bytes", 0, "maximum qcow2 upload size in bytes; 0 disables the app-level cap")
 	command.Flags().String("rqlite-url", "", "base URL for the rqlite catalog store")
@@ -117,6 +124,16 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 	return command
 }
 
+func prepareProcessingDirs(layout datadir.Layout) error {
+	for _, dir := range []string{layout.UploadDir(), layout.WorkingDir()} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("prepare processing directory %q: %w", dir, err)
+		}
+	}
+
+	return nil
+}
+
 func configuredCAS(config *viper.Viper, layout datadir.Layout) cas.Config {
 	if blobURL := config.GetString("cas-blob-url"); blobURL != "" {
 		return cas.Config{BlobURL: blobURL}
@@ -127,6 +144,7 @@ func configuredCAS(config *viper.Viper, layout datadir.Layout) cas.Config {
 
 type catalogStore interface {
 	catalog.Repository
+	intake.Repository
 	Close() error
 }
 

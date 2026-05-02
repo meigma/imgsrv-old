@@ -102,6 +102,14 @@ func TestCatalogRepositoryIntegration(t *testing.T) {
 	})
 }
 
+func TestIntakeRepositoryIntegration(t *testing.T) {
+	storetest.RunIntakeRepositorySuite(t, storetest.IntakeHarness{
+		NewRepository: func(t *testing.T) storetest.IntakeRepository {
+			return openTestRqliteStore(t)
+		},
+	})
+}
+
 func TestOpenRejectsMigrationChecksumDrift(t *testing.T) {
 	ctx := context.Background()
 	rqliteURL := startTestRqlite(t)
@@ -405,17 +413,16 @@ func insertRqlitePublicationJob(
 
 	_, err := store.client.execute(context.Background(), false, []statement{sqlStatement(`
 		INSERT INTO jobs (
-			id, kind, state, phase, progress_percent, active_key, staging_path,
+			id, kind, state, phase, progress_percent, active_key,
 			failure_message, created_at, updated_at, started_at, finished_at
 		)
-		VALUES (?, 'publication', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, 'publication', ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		jobID,
 		state,
 		jobPhaseForState(state),
 		jobProgressForState(state),
 		catalog.PublicationActiveKey(identity, catalog.ImageFormatQCOW2),
-		"staging/jobs/"+string(jobID),
 		optionalString(failureMessageForState(state)),
 		formatTimestamp(testRqliteIntegrationTime()),
 		formatTimestamp(testRqliteIntegrationTime()),

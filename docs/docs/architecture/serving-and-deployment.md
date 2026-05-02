@@ -27,7 +27,8 @@ imgsvr
 data volume
     |
     +-- state/imgsvr.db
-    +-- staging/jobs/...
+    +-- uploads/tus/...
+    +-- working/jobs/...
     +-- cas/sha256/...
 
 edge proxy
@@ -52,8 +53,11 @@ large image blobs.
 The Go service owns:
 
 - upload API handling
+- durable upload session state
+- upload reconciliation from finished transport uploads into working sources
 - direct-download API handling
 - authentication for write APIs
+- accepted source artifact tracking
 - publish metadata and format validation
 - optional materialization generation
 - generic job state and publication job details
@@ -63,7 +67,9 @@ The Go service owns:
 - artifact byte delivery
 
 The service is the only component that mutates catalog state. It is also the
-only component that decides when an image is published.
+only component that decides when an image is published. Upload backend finish
+hooks can wake the service, but the service reconciler owns durable recovery and
+job creation.
 
 Download serving must stay narrow: semantic format download routes and
 digest-addressed CAS paths only, no directory listing, no caller-selected paths,

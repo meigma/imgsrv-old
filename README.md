@@ -54,21 +54,22 @@ go run ./cmd/imgsrv start
 
 The server stores local development state under `.imgsrv/` by default. Startup
 creates `.imgsrv/state/imgsrv.db` after applying embedded database migrations
-and prepares `.imgsrv/cas/` for immutable blobs. By default, CAS uses imgsrv's
-local filesystem adapter under that directory so local promotion remains durable
-and direct serving can return files through the kernel fast path. Use
-`--data-dir` or `IMGSRV_DATA_DIR` to place service state, future staging files,
-and default CAS data elsewhere. Use `--cas-blob-url` or `IMGSRV_CAS_BLOB_URL`
-to opt into a Go CDK blob bucket. S3-compatible storage is not documented as
-supported until a driver and integration tests are added. Explicit `file://`
-blob URLs use Go CDK `fileblob` behavior and are not the hardened default local
-adapter.
+and prepares local upload scratch, working, and CAS directories. By default,
+CAS uses imgsrv's local filesystem adapter under that directory so local
+promotion remains durable and direct serving can return files through the
+kernel fast path. Use `--data-dir` or `IMGSRV_DATA_DIR` to place service state,
+local upload scratch, working files, and default CAS data elsewhere. Use
+`--cas-blob-url` or `IMGSRV_CAS_BLOB_URL` to opt into a Go CDK blob bucket.
+S3-compatible storage is not documented as supported until a driver and
+integration tests are added. Explicit `file://` blob URLs use Go CDK `fileblob`
+behavior and are not the hardened default local adapter.
 
 `POST /api/images` currently implements durable intake only. It accepts
 `multipart/form-data` with a `metadata` JSON part and a `qcow2` file part,
-stages the file under `staging/jobs/<job_id>/`, records a queued publication
-job, and returns `202 Accepted`. It does not authenticate requests yet, run a
-worker, promote bytes into CAS, or publish catalog-visible image records. Use
+writes the file through the local upload-session path, claims it into job-owned
+working storage, records a queued publication job plus accepted source
+artifact, and returns `202 Accepted`. It does not authenticate requests yet, run
+a worker, promote bytes into CAS, or publish catalog-visible image records. Use
 `--max-upload-bytes` or `IMGSRV_MAX_UPLOAD_BYTES` to enforce an optional qcow2
 upload size cap; the default `0` leaves the app-level cap disabled.
 

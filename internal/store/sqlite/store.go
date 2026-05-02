@@ -31,7 +31,7 @@ var embeddedMigrations embed.FS
 
 // Config configures the SQLite store.
 type Config struct {
-	// DataDir is the service data directory containing state, staging, and CAS data.
+	// DataDir is the service data directory containing state, upload scratch, working files, and CAS data.
 	DataDir string
 }
 

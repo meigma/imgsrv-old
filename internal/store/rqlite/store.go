@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/meigma/imgsrv/internal/catalog"
+	"github.com/meigma/imgsrv/internal/intake"
 	"github.com/meigma/imgsrv/internal/store/schema"
 )
 
@@ -35,6 +36,7 @@ type Store struct {
 }
 
 var _ catalog.Repository = (*Store)(nil)
+var _ intake.Repository = (*Store)(nil)
 
 // Open connects to rqlite and applies portable catalog migrations.
 func Open(ctx context.Context, config Config) (*Store, error) {

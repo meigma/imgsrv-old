@@ -135,24 +135,27 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		assert.Equal(t, running.ID, jobs[1].ID)
 	})
 
-	t.Run("jobs record uploads and terminal state", func(t *testing.T) {
+	t.Run("jobs record source artifacts and terminal state", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()
 		job := createCatalogJob(t, repo, "job_progress", testIdentity("2026.04.30-1", "x86_64"))
 		startedAt := testTime().Add(time.Minute)
 
-		upload, err := repo.RecordPublicationJobUpload(ctx, catalog.RecordPublicationJobUploadInput{
+		source, err := repo.RecordPublicationSourceArtifact(ctx, catalog.RecordPublicationSourceArtifactInput{
 			JobID: job.ID,
-			Upload: catalog.PublicationJobUpload{
+			Source: catalog.AcceptedSourceArtifact{
 				Format:         catalog.ImageFormatQCOW2,
 				SourceFilename: "disk.qcow2",
-				StagingPath:    "staging/jobs/job_progress/disk.qcow2",
-				SourceSHA256:   mustCatalogDigest(t, "disk"),
-				SizeBytes:      456,
+				Location: catalog.SourceLocation{
+					Kind:  catalog.SourceLocationLocalPath,
+					Value: "working/jobs/job_progress/disk.qcow2",
+				},
+				SourceSHA256: mustCatalogDigest(t, "disk"),
+				SizeBytes:    456,
 			},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, catalog.ImageFormatQCOW2, upload.Format)
+		assert.Equal(t, catalog.ImageFormatQCOW2, source.Format)
 
 		updated, err := repo.SetJobState(ctx, catalog.SetJobStateInput{
 			ID:              job.ID,
@@ -168,9 +171,9 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		assert.Equal(t, 25, updated.ProgressPercent)
 		require.NotNil(t, updated.StartedAt)
 		assert.True(t, updated.StartedAt.Equal(startedAt))
-		withUploads, err := repo.GetPublicationJob(ctx, job.ID)
+		withSources, err := repo.GetPublicationJob(ctx, job.ID)
 		require.NoError(t, err)
-		require.Len(t, withUploads.Uploads, 1)
+		require.Len(t, withSources.Sources, 1)
 
 		failedAt := testTime().Add(2 * time.Minute)
 		failed, err := repo.FailJob(ctx, catalog.FailJobInput{
@@ -185,33 +188,33 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		assert.True(t, failed.FinishedAt.Equal(failedAt))
 	})
 
-	t.Run("jobs create with accepted upload atomically", func(t *testing.T) {
+	t.Run("jobs create with accepted source artifact atomically", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()
 		identity := testIdentity("2026.04.30-atomic", "x86_64")
 		createInput := testCreateJobInput("job_atomic_upload", identity)
-		uploadInput := testRecordPublicationJobUploadInput(t, createInput.ID)
+		sourceInput := testRecordPublicationSourceArtifactInput(t, createInput.ID)
 
-		job, err := repo.CreatePublicationJobWithUpload(ctx, catalog.CreatePublicationJobWithUploadInput{
+		job, err := repo.CreatePublicationJobWithSource(ctx, catalog.CreatePublicationJobWithSourceInput{
 			Job:    createInput,
-			Upload: uploadInput.Upload,
+			Source: sourceInput.Source,
 		})
 
 		require.NoError(t, err)
 		assert.Equal(t, createInput.ID, job.ID)
 		assert.Equal(t, catalog.JobQueued, job.State)
 		assert.Equal(t, catalog.JobPhaseReceived, job.Phase)
-		require.Len(t, job.Uploads, 1)
-		assert.Equal(t, uploadInput.Upload, job.Uploads[0])
+		require.Len(t, job.Sources, 1)
+		assert.Equal(t, sourceInput.Source, job.Sources[0])
 
 		found, err := repo.GetPublicationJob(ctx, createInput.ID)
 		require.NoError(t, err)
-		require.Len(t, found.Uploads, 1)
-		assert.Equal(t, uploadInput.Upload, found.Uploads[0])
+		require.Len(t, found.Sources, 1)
+		assert.Equal(t, sourceInput.Source, found.Sources[0])
 
-		_, err = repo.CreatePublicationJobWithUpload(ctx, catalog.CreatePublicationJobWithUploadInput{
+		_, err = repo.CreatePublicationJobWithSource(ctx, catalog.CreatePublicationJobWithSourceInput{
 			Job:    testCreateJobInput("job_atomic_duplicate", identity),
-			Upload: testRecordPublicationJobUploadInput(t, "job_atomic_duplicate").Upload,
+			Source: testRecordPublicationSourceArtifactInput(t, "job_atomic_duplicate").Source,
 		})
 		require.Error(t, err)
 		require.ErrorIs(t, err, catalog.ErrActivePublication)
@@ -233,7 +236,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		require.Error(t, err)
 		require.ErrorIs(t, err, catalog.ErrNotFound)
 
-		_, err = repo.RecordPublicationJobUpload(ctx, testRecordPublicationJobUploadInput(t, "missing_job"))
+		_, err = repo.RecordPublicationSourceArtifact(ctx, testRecordPublicationSourceArtifactInput(t, "missing_job"))
 		require.Error(t, err)
 		require.ErrorIs(t, err, catalog.ErrNotFound)
 	})
@@ -282,7 +285,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		assert.Equal(t, validating.ID, jobs[1].ID)
 	})
 
-	t.Run("terminal jobs cannot be rewound or receive uploads", func(t *testing.T) {
+	t.Run("terminal jobs cannot be rewound or receive source artifacts", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()
 		published := createCatalogJob(t, repo, "job_published_terminal", testIdentity("2026.04.30-1", "x86_64"))
@@ -308,7 +311,7 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 		require.Error(t, err)
 		require.ErrorIs(t, err, catalog.ErrConflict)
 
-		_, err = repo.RecordPublicationJobUpload(ctx, testRecordPublicationJobUploadInput(t, published.ID))
+		_, err = repo.RecordPublicationSourceArtifact(ctx, testRecordPublicationSourceArtifactInput(t, published.ID))
 		require.Error(t, err)
 		require.ErrorIs(t, err, catalog.ErrConflict)
 	})
@@ -737,23 +740,28 @@ func testCreateJobInput(id catalog.JobID, identity catalog.VariantIdentity) cata
 		ID:                  id,
 		Identity:            identity,
 		Format:              catalog.ImageFormatQCOW2,
-		StagingPath:         "staging/jobs/" + string(id),
 		PublishMetadataJSON: `{"release":"ubuntu-base"}`,
 		CreatedAt:           testTime(),
 	}
 }
 
-func testRecordPublicationJobUploadInput(t *testing.T, jobID catalog.JobID) catalog.RecordPublicationJobUploadInput {
+func testRecordPublicationSourceArtifactInput(
+	t *testing.T,
+	jobID catalog.JobID,
+) catalog.RecordPublicationSourceArtifactInput {
 	t.Helper()
 
-	return catalog.RecordPublicationJobUploadInput{
+	return catalog.RecordPublicationSourceArtifactInput{
 		JobID: jobID,
-		Upload: catalog.PublicationJobUpload{
+		Source: catalog.AcceptedSourceArtifact{
 			Format:         catalog.ImageFormatQCOW2,
 			SourceFilename: "disk.qcow2",
-			StagingPath:    "staging/jobs/" + string(jobID) + "/disk.qcow2",
-			SourceSHA256:   mustCatalogDigest(t, "disk"),
-			SizeBytes:      456,
+			Location: catalog.SourceLocation{
+				Kind:  catalog.SourceLocationLocalPath,
+				Value: "working/jobs/" + string(jobID) + "/disk.qcow2",
+			},
+			SourceSHA256: mustCatalogDigest(t, "disk"),
+			SizeBytes:    456,
 		},
 	}
 }

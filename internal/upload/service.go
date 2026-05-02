@@ -3,34 +3,34 @@ package upload
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"mime/multipart"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/catalog"
+	"github.com/meigma/imgsrv/internal/intake"
 )
 
 const (
-	metadataPartName   = "metadata"
-	qcow2PartName      = "qcow2"
-	qcow2StagedName    = "disk.qcow2"
-	maxMetadataBytes   = 1 << 20
-	generatedIDBytes   = 16
-	generatedIDPrefix  = "job_"
-	defaultFileMode    = 0o600
-	defaultDirMode     = 0o755
-	defaultStagingRoot = "staging"
+	metadataPartName         = "metadata"
+	qcow2PartName            = "qcow2"
+	qcow2StagedName          = "disk.qcow2"
+	maxMetadataBytes         = 1 << 20
+	generatedIDBytes         = 16
+	generatedIDPrefix        = "job_"
+	generatedSessionIDPrefix = "upl_"
+	defaultFileMode          = 0o600
+	defaultDirMode           = 0o755
+	defaultUploadRoot        = "uploads"
+	defaultWorkingRoot       = "working"
+	defaultSessionTTL        = 24 * time.Hour
 )
 
 var (
@@ -41,27 +41,30 @@ var (
 	ErrTooLarge = errors.New("upload: too large")
 )
 
-// Repository persists accepted publication uploads.
+// Repository persists durable upload sessions and claimed publication jobs.
 type Repository interface {
-	CreatePublicationJobWithUpload(
-		context.Context,
-		catalog.CreatePublicationJobWithUploadInput,
-	) (catalog.PublicationJob, error)
+	intake.Repository
 }
 
 // NewJobIDFunc returns a new service-owned job ID.
 type NewJobIDFunc func() (catalog.JobID, error)
+
+// NewUploadSessionIDFunc returns a new service-owned upload session ID.
+type NewUploadSessionIDFunc func() (intake.UploadSessionID, error)
 
 // NowFunc returns the current time for catalog records.
 type NowFunc func() time.Time
 
 // Options configures the upload intake service.
 type Options struct {
-	// Repository persists queued publication jobs and accepted uploads.
+	// Repository persists queued publication jobs and accepted source artifacts.
 	Repository Repository
 
-	// StagingDir is the root directory for service-owned staged uploads.
-	StagingDir string
+	// UploadDir is the upload-backend-owned local scratch directory.
+	UploadDir string
+
+	// WorkingDir is the imgsrv/job-owned local processing directory.
+	WorkingDir string
 
 	// MaxUploadBytes limits uploaded qcow2 bytes when greater than zero.
 	MaxUploadBytes int64
@@ -69,26 +72,35 @@ type Options struct {
 	// NewJobID returns a fresh job ID. Nil selects a random ID generator.
 	NewJobID NewJobIDFunc
 
+	// NewUploadSessionID returns a fresh upload session ID. Nil selects a random ID generator.
+	NewUploadSessionID NewUploadSessionIDFunc
+
 	// Now returns the current time. Nil selects time.Now.
 	Now NowFunc
+
+	// UploadSessionTTL controls when unfinished multipart sessions can be abandoned.
+	UploadSessionTTL time.Duration
 }
 
-// Service accepts publisher uploads into durable staging and catalog job state.
+// Service accepts publisher uploads into durable source artifacts and catalog job state.
 type Service struct {
 	repository     Repository
-	stagingDir     string
+	realm          intake.ProcessingRealm
+	claimer        intake.SourceClaimer
 	maxUploadBytes int64
 	newJobID       NewJobIDFunc
+	newSessionID   NewUploadSessionIDFunc
 	now            NowFunc
+	sessionTTL     time.Duration
 }
 
-// AcceptedUpload describes the queued publication job and staged source upload.
+// AcceptedUpload describes the queued publication job and accepted source artifact.
 type AcceptedUpload struct {
 	// Job is the queued publication job.
 	Job catalog.PublicationJob
 
-	// Upload is the staged source upload recorded for the job.
-	Upload catalog.PublicationJobUpload
+	// Source is the accepted source artifact recorded for the job.
+	Source catalog.AcceptedSourceArtifact
 }
 
 type publishMetadata struct {
@@ -101,7 +113,7 @@ type publishMetadata struct {
 
 type acceptedParts struct {
 	metadataJSON []byte
-	upload       catalog.PublicationJobUpload
+	completed    intake.CompletedUpload
 }
 
 type acceptedPartsState struct {
@@ -115,9 +127,25 @@ func NewService(options Options) (*Service, error) {
 	if options.Repository == nil {
 		return nil, fmt.Errorf("%w: repository is required", ErrInvalidInput)
 	}
-	stagingDir := options.StagingDir
-	if stagingDir == "" {
-		stagingDir = defaultStagingRoot
+	uploadDir := options.UploadDir
+	if uploadDir == "" {
+		uploadDir = defaultUploadRoot
+	}
+	uploadDir, err := filepath.Abs(uploadDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve upload directory: %w", err)
+	}
+	workingDir := options.WorkingDir
+	if workingDir == "" {
+		workingDir = defaultWorkingRoot
+	}
+	workingDir, err = filepath.Abs(workingDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve working directory: %w", err)
+	}
+	realm, err := intake.NewProcessingRealm(uploadDir, workingDir)
+	if err != nil {
+		return nil, err
 	}
 	if options.MaxUploadBytes < 0 {
 		return nil, fmt.Errorf("%w: max upload bytes must be non-negative", ErrInvalidInput)
@@ -126,43 +154,56 @@ func NewService(options Options) (*Service, error) {
 	if newJobID == nil {
 		newJobID = randomJobID
 	}
+	newSessionID := options.NewUploadSessionID
+	if newSessionID == nil {
+		newSessionID = randomUploadSessionID
+	}
 	now := options.Now
 	if now == nil {
 		now = time.Now
 	}
+	sessionTTL := options.UploadSessionTTL
+	if sessionTTL == 0 {
+		sessionTTL = defaultSessionTTL
+	}
+	if sessionTTL < 0 {
+		return nil, fmt.Errorf("%w: upload session ttl must be non-negative", ErrInvalidInput)
+	}
 
 	return &Service{
 		repository:     options.Repository,
-		stagingDir:     stagingDir,
+		realm:          realm,
+		claimer:        intake.NewLocalSourceClaimer(realm),
 		maxUploadBytes: options.MaxUploadBytes,
 		newJobID:       newJobID,
+		newSessionID:   newSessionID,
 		now:            now,
+		sessionTTL:     sessionTTL,
 	}, nil
 }
 
-// Accept reads one multipart upload, stages its qcow2 file, and records a queued publication job.
+// Accept reads one multipart upload, records its qcow2 file as an accepted source artifact, and queues a publication job.
 func (service *Service) Accept(ctx context.Context, reader *multipart.Reader) (AcceptedUpload, error) {
 	if reader == nil {
 		return AcceptedUpload{}, fmt.Errorf("%w: multipart reader is required", ErrInvalidInput)
 	}
-	jobID, idErr := service.newJobID()
-	if idErr != nil {
-		return AcceptedUpload{}, fmt.Errorf("generate job id: %w", idErr)
-	}
-	if validateErr := jobID.Validate(); validateErr != nil {
-		return AcceptedUpload{}, validateErr
+	sessionID, jobID, err := service.newUploadAndJobIDs()
+	if err != nil {
+		return AcceptedUpload{}, err
 	}
 
-	jobDir := filepath.Join(service.stagingDir, "jobs", string(jobID))
-	stagedPath := filepath.Join(jobDir, qcow2StagedName)
-	committed := false
+	uploadDir := filepath.Join(string(service.realm.UploadDir), "multipart", string(sessionID))
+	stagedPath := filepath.Join(uploadDir, qcow2StagedName)
+	workingJobDir := filepath.Join(string(service.realm.WorkingDir), "jobs", string(jobID))
+	cleanupOnError := true
 	defer func() {
-		if !committed {
-			_ = os.RemoveAll(jobDir)
+		if cleanupOnError {
+			_ = os.RemoveAll(uploadDir)
+			_ = os.RemoveAll(workingJobDir)
 		}
 	}()
 
-	parts, err := service.acceptParts(ctx, reader, jobDir, stagedPath)
+	parts, err := service.acceptParts(ctx, reader, uploadDir, stagedPath)
 	if err != nil {
 		return AcceptedUpload{}, err
 	}
@@ -171,29 +212,122 @@ func (service *Service) Accept(ctx context.Context, reader *multipart.Reader) (A
 		return AcceptedUpload{}, err
 	}
 	createdAt := service.now().UTC()
-	job, err := service.repository.CreatePublicationJobWithUpload(ctx, catalog.CreatePublicationJobWithUploadInput{
-		Job: catalog.CreatePublicationJobInput{
-			ID:                  jobID,
-			Identity:            identity,
-			Format:              catalog.ImageFormatQCOW2,
-			StagingPath:         jobDir,
-			PublishMetadataJSON: string(parts.metadataJSON),
-			CreatedAt:           createdAt,
-		},
-		Upload: parts.upload,
+	intent := intake.PublicationIntent{
+		Identity:            identity,
+		Format:              catalog.ImageFormatQCOW2,
+		PublishMetadataJSON: string(parts.metadataJSON),
+	}
+	backendRef := intake.UploadBackendRef{
+		Kind: intake.UploadBackendMultipart,
+		ID:   string(sessionID),
+	}
+	session, err := service.repository.CreateUploadSession(ctx, intake.CreateUploadSessionInput{
+		ID:         sessionID,
+		BackendRef: backendRef,
+		Intent:     intent,
+		ExpiresAt:  createdAt.Add(service.sessionTTL),
+		CreatedAt:  createdAt,
 	})
 	if err != nil {
 		return AcceptedUpload{}, err
 	}
-	committed = true
+	cleanupOnError = false
+	session, err = service.repository.MarkUploadSessionFinished(ctx, intake.MarkUploadSessionFinishedInput{
+		ID:         session.ID,
+		FinishedAt: createdAt,
+	})
+	if err != nil {
+		return AcceptedUpload{}, err
+	}
+	session, err = service.repository.BeginUploadSessionClaim(ctx, intake.BeginUploadSessionClaimInput{
+		ID:         session.ID,
+		ClaimingAt: createdAt,
+	})
+	if err != nil {
+		return AcceptedUpload{}, err
+	}
+	completed := parts.completed
+	completed.SessionID = sessionID
+	completed.BackendRef = backendRef
+	working, err := service.claimer.Claim(ctx, intake.ClaimSourceInput{
+		Session:   session,
+		Completed: completed,
+		JobID:     jobID,
+	})
+	if err != nil {
+		return AcceptedUpload{}, err
+	}
+	source := working.AcceptedSourceArtifact()
+	job, err := service.repository.ClaimUploadSessionWithJobAndSource(
+		ctx,
+		intake.ClaimUploadSessionWithJobAndSourceInput{
+			SessionID: sessionID,
+			Job: catalog.CreatePublicationJobInput{
+				ID:                  jobID,
+				Identity:            identity,
+				Format:              catalog.ImageFormatQCOW2,
+				PublishMetadataJSON: string(parts.metadataJSON),
+				CreatedAt:           createdAt,
+			},
+			Source:    source,
+			ClaimedAt: createdAt,
+		},
+	)
+	if err != nil {
+		shouldClean, claimErr := service.handleClaimFailure(ctx, sessionID, createdAt, err)
+		cleanupOnError = shouldClean
 
-	return AcceptedUpload{Job: job, Upload: parts.upload}, nil
+		return AcceptedUpload{}, claimErr
+	}
+	_ = os.RemoveAll(uploadDir)
+
+	return AcceptedUpload{Job: job, Source: source}, nil
+}
+
+func (service *Service) handleClaimFailure(
+	ctx context.Context,
+	sessionID intake.UploadSessionID,
+	failedAt time.Time,
+	err error,
+) (bool, error) {
+	if !errors.Is(err, catalog.ErrActivePublication) {
+		return false, err
+	}
+
+	_, abandonErr := service.repository.AbandonUploadSession(ctx, intake.AbandonUploadSessionInput{
+		ID:          sessionID,
+		AbandonedAt: failedAt,
+	})
+	if abandonErr != nil {
+		return false, fmt.Errorf("abandon upload session after active publication conflict: %w", abandonErr)
+	}
+
+	return true, err
+}
+
+func (service *Service) newUploadAndJobIDs() (intake.UploadSessionID, catalog.JobID, error) {
+	sessionID, idErr := service.newSessionID()
+	if idErr != nil {
+		return "", "", fmt.Errorf("generate upload session id: %w", idErr)
+	}
+	if validateErr := sessionID.Validate(); validateErr != nil {
+		return "", "", validateErr
+	}
+	jobID, idErr := service.newJobID()
+	if idErr != nil {
+		return "", "", fmt.Errorf("generate job id: %w", idErr)
+	}
+	if validateErr := jobID.Validate(); validateErr != nil {
+		return "", "", validateErr
+	}
+
+	return sessionID, jobID, nil
 }
 
 func (service *Service) acceptParts(
 	ctx context.Context,
 	reader *multipart.Reader,
-	jobDir string,
+	uploadDir string,
 	stagedPath string,
 ) (acceptedParts, error) {
 	var state acceptedPartsState
@@ -206,7 +340,7 @@ func (service *Service) acceptParts(
 		if partErr != nil {
 			return acceptedParts{}, fmt.Errorf("%w: read multipart part: %w", ErrInvalidInput, partErr)
 		}
-		if err := service.acceptPart(ctx, part, jobDir, stagedPath, &state); err != nil {
+		if err := service.acceptPart(ctx, part, uploadDir, stagedPath, &state); err != nil {
 			return acceptedParts{}, err
 		}
 	}
@@ -217,7 +351,7 @@ func (service *Service) acceptParts(
 func (service *Service) acceptPart(
 	ctx context.Context,
 	part *multipart.Part,
-	jobDir string,
+	uploadDir string,
 	stagedPath string,
 	state *acceptedPartsState,
 ) error {
@@ -225,7 +359,7 @@ func (service *Service) acceptPart(
 	case metadataPartName:
 		return state.acceptMetadata(part)
 	case qcow2PartName:
-		return service.acceptQCOW2(ctx, part, jobDir, stagedPath, state)
+		return service.acceptQCOW2(ctx, part, uploadDir, stagedPath, state)
 	default:
 		return fmt.Errorf("%w: unsupported multipart part %q", ErrInvalidInput, part.FormName())
 	}
@@ -248,18 +382,18 @@ func (state *acceptedPartsState) acceptMetadata(part *multipart.Part) error {
 func (service *Service) acceptQCOW2(
 	ctx context.Context,
 	part *multipart.Part,
-	jobDir string,
+	uploadDir string,
 	stagedPath string,
 	state *acceptedPartsState,
 ) error {
 	if state.uploadSeen {
 		return fmt.Errorf("%w: duplicate qcow2 part", ErrInvalidInput)
 	}
-	upload, err := service.stageQCOW2(ctx, jobDir, stagedPath, part)
+	completed, err := service.stageQCOW2(ctx, uploadDir, stagedPath, part)
 	if err != nil {
 		return err
 	}
-	state.parts.upload = upload
+	state.parts.completed = completed
 	state.uploadSeen = true
 
 	return nil
@@ -312,50 +446,43 @@ func identityFromMetadata(metadataJSON []byte) (catalog.VariantIdentity, error) 
 
 func (service *Service) stageQCOW2(
 	_ context.Context,
-	jobDir string,
+	uploadDir string,
 	stagedPath string,
 	part *multipart.Part,
-) (catalog.PublicationJobUpload, error) {
+) (intake.CompletedUpload, error) {
 	if part.FileName() == "" {
-		return catalog.PublicationJobUpload{}, fmt.Errorf("%w: qcow2 filename is required", ErrInvalidInput)
+		return intake.CompletedUpload{}, fmt.Errorf("%w: qcow2 filename is required", ErrInvalidInput)
 	}
-	if err := os.MkdirAll(jobDir, defaultDirMode); err != nil {
-		return catalog.PublicationJobUpload{}, fmt.Errorf("create job staging directory: %w", err)
+	if err := os.MkdirAll(uploadDir, defaultDirMode); err != nil {
+		return intake.CompletedUpload{}, fmt.Errorf("create multipart upload directory: %w", err)
 	}
 
 	file, err := os.OpenFile(stagedPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, defaultFileMode)
 	if err != nil {
-		return catalog.PublicationJobUpload{}, fmt.Errorf("create staged qcow2: %w", err)
+		return intake.CompletedUpload{}, fmt.Errorf("create staged qcow2: %w", err)
 	}
-	hasher := sha256.New()
-	sizeBytes, stageErr := copyUpload(file, part, hasher, service.maxUploadBytes)
+	sizeBytes, stageErr := copyUpload(file, part, service.maxUploadBytes)
 	closeErr := file.Close()
 	if stageErr != nil {
-		return catalog.PublicationJobUpload{}, stageErr
+		return intake.CompletedUpload{}, stageErr
 	}
 	if closeErr != nil {
-		return catalog.PublicationJobUpload{}, fmt.Errorf("close staged qcow2: %w", closeErr)
-	}
-	digest, err := cas.ParseSHA256Digest(hex.EncodeToString(hasher.Sum(nil)))
-	if err != nil {
-		return catalog.PublicationJobUpload{}, fmt.Errorf("parse staged qcow2 digest: %w", err)
+		return intake.CompletedUpload{}, fmt.Errorf("close staged qcow2: %w", closeErr)
 	}
 
-	return catalog.PublicationJobUpload{
-		Format:         catalog.ImageFormatQCOW2,
-		SourceFilename: path.Base(filepath.ToSlash(part.FileName())),
-		StagingPath:    stagedPath,
-		SourceSHA256:   digest,
+	return intake.CompletedUpload{
+		LocalPath:      intake.LocalUploadPath(stagedPath),
+		SourceFilename: filepath.Base(filepath.ToSlash(part.FileName())),
 		SizeBytes:      sizeBytes,
 	}, nil
 }
 
-func copyUpload(file *os.File, source io.Reader, digest hash.Hash, maxUploadBytes int64) (int64, error) {
+func copyUpload(file *os.File, source io.Reader, maxUploadBytes int64) (int64, error) {
 	reader := source
 	if maxUploadBytes > 0 {
 		reader = io.LimitReader(source, maxUploadBytes+1)
 	}
-	written, err := io.Copy(io.MultiWriter(file, digest), reader)
+	written, err := io.Copy(file, reader)
 	if err != nil {
 		return 0, fmt.Errorf("write staged qcow2: %w", err)
 	}
@@ -379,4 +506,13 @@ func randomJobID() (catalog.JobID, error) {
 	}
 
 	return catalog.JobID(generatedIDPrefix + hex.EncodeToString(randomBytes[:])), nil
+}
+
+func randomUploadSessionID() (intake.UploadSessionID, error) {
+	var randomBytes [generatedIDBytes]byte
+	if _, err := rand.Read(randomBytes[:]); err != nil {
+		return "", err
+	}
+
+	return intake.UploadSessionID(generatedSessionIDPrefix + hex.EncodeToString(randomBytes[:])), nil
 }

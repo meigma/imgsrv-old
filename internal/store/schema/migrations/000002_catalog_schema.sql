@@ -115,7 +115,6 @@ CREATE TABLE jobs (
         progress_percent >= 0 AND progress_percent <= 100
     ),
     active_key TEXT NOT NULL,
-    staging_path TEXT NOT NULL,
     failure_message TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -143,16 +142,48 @@ CREATE TABLE publication_jobs (
     FOREIGN KEY (image_format_id) REFERENCES image_variant_formats (id)
 );
 
-CREATE TABLE publication_job_uploads (
+CREATE TABLE publication_source_artifacts (
     job_id TEXT NOT NULL,
     format TEXT NOT NULL CHECK (format IN ('qcow2')),
     source_filename TEXT NOT NULL,
-    staging_path TEXT NOT NULL,
+    source_location_kind TEXT NOT NULL CHECK (source_location_kind IN ('local_path')),
+    source_location_value TEXT NOT NULL,
     source_sha256 TEXT NOT NULL,
     size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
     PRIMARY KEY (job_id, format),
     FOREIGN KEY (job_id) REFERENCES publication_jobs (job_id)
 );
+
+CREATE TABLE upload_sessions (
+    id TEXT PRIMARY KEY,
+    backend_kind TEXT NOT NULL CHECK (backend_kind IN ('multipart', 'tus')),
+    backend_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (
+        state IN ('uploading', 'finished_unclaimed', 'claiming', 'claimed', 'abandoned')
+    ),
+    release_name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    os TEXT NOT NULL,
+    architecture TEXT NOT NULL,
+    variant TEXT NOT NULL,
+    format TEXT NOT NULL CHECK (format IN ('qcow2')),
+    publish_metadata_json TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    job_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK (
+        (state = 'claimed' AND job_id IS NOT NULL)
+        OR (state <> 'claimed' AND job_id IS NULL)
+    ),
+    FOREIGN KEY (job_id) REFERENCES jobs (id)
+);
+
+CREATE UNIQUE INDEX upload_sessions_backend_ref_unique_idx
+    ON upload_sessions (backend_kind, backend_id);
+
+CREATE INDEX upload_sessions_reconcile_idx
+    ON upload_sessions (state, expires_at, created_at, id);
 
 CREATE TABLE aliases (
     id TEXT PRIMARY KEY,
@@ -186,7 +217,10 @@ CREATE TABLE alias_movements (
 DROP TABLE alias_movements;
 DROP INDEX aliases_release_alias_unique_idx;
 DROP TABLE aliases;
-DROP TABLE publication_job_uploads;
+DROP INDEX upload_sessions_reconcile_idx;
+DROP INDEX upload_sessions_backend_ref_unique_idx;
+DROP TABLE upload_sessions;
+DROP TABLE publication_source_artifacts;
 DROP TABLE publication_jobs;
 DROP INDEX jobs_active_key_unique_idx;
 DROP TABLE jobs;

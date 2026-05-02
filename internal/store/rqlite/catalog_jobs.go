@@ -10,7 +10,7 @@ import (
 )
 
 const jobColumns = `
-	id, kind, state, phase, progress_percent, active_key, staging_path,
+	id, kind, state, phase, progress_percent, active_key,
 	failure_message, created_at, updated_at, started_at, finished_at
 `
 
@@ -21,7 +21,6 @@ const jobSelectColumns = `
 	jobs.phase AS phase,
 	jobs.progress_percent AS progress_percent,
 	jobs.active_key AS active_key,
-	jobs.staging_path AS staging_path,
 	jobs.failure_message AS failure_message,
 	jobs.created_at AS created_at,
 	jobs.updated_at AS updated_at,
@@ -67,7 +66,6 @@ func (store *Store) CreatePublicationJob(
 			Phase:           catalog.JobPhaseReceived,
 			ProgressPercent: 0,
 			ActiveKey:       activeKey,
-			StagingPath:     input.StagingPath,
 			CreatedAt:       input.CreatedAt,
 			UpdatedAt:       input.CreatedAt,
 		}),
@@ -85,10 +83,10 @@ func (store *Store) CreatePublicationJob(
 	return store.GetPublicationJob(ctx, input.ID)
 }
 
-// CreatePublicationJobWithUpload creates a queued publication job and records its accepted upload atomically.
-func (store *Store) CreatePublicationJobWithUpload(
+// CreatePublicationJobWithSource creates a queued publication job and records its accepted source artifact atomically.
+func (store *Store) CreatePublicationJobWithSource(
 	ctx context.Context,
-	input catalog.CreatePublicationJobWithUploadInput,
+	input catalog.CreatePublicationJobWithSourceInput,
 ) (catalog.PublicationJob, error) {
 	if err := input.Validate(); err != nil {
 		return catalog.PublicationJob{}, err
@@ -111,12 +109,11 @@ func (store *Store) CreatePublicationJobWithUpload(
 			Phase:           catalog.JobPhaseReceived,
 			ProgressPercent: 0,
 			ActiveKey:       activeKey,
-			StagingPath:     input.Job.StagingPath,
 			CreatedAt:       input.Job.CreatedAt,
 			UpdatedAt:       input.Job.CreatedAt,
 		}),
 		insertPublicationJobStatement(input.Job),
-		insertPublicationJobUploadStatement(input.Job.ID, input.Upload),
+		insertPublicationSourceArtifactStatement(input.Job.ID, input.Source),
 	})
 	if err != nil {
 		activeErr, activeCheckErr := store.activePublicationExists(ctx, activeKey)
@@ -124,48 +121,49 @@ func (store *Store) CreatePublicationJobWithUpload(
 			return catalog.PublicationJob{}, activePublicationError(input.Job.Identity, input.Job.Format)
 		}
 
-		return catalog.PublicationJob{}, mapRqliteConflict(err, "create publication job with upload")
+		return catalog.PublicationJob{}, mapRqliteConflict(err, "create publication job with source")
 	}
 
 	return store.GetPublicationJob(ctx, input.Job.ID)
 }
 
-// RecordPublicationJobUpload records a staged upload for a publication job.
-func (store *Store) RecordPublicationJobUpload(
+// RecordPublicationSourceArtifact records an accepted source artifact for a publication job.
+func (store *Store) RecordPublicationSourceArtifact(
 	ctx context.Context,
-	input catalog.RecordPublicationJobUploadInput,
-) (catalog.PublicationJobUpload, error) {
+	input catalog.RecordPublicationSourceArtifactInput,
+) (catalog.AcceptedSourceArtifact, error) {
 	if err := input.Validate(); err != nil {
-		return catalog.PublicationJobUpload{}, err
+		return catalog.AcceptedSourceArtifact{}, err
 	}
 
 	results, err := store.client.execute(ctx, false, []statement{sqlStatement(`
-		INSERT INTO publication_job_uploads (
-			job_id, format, source_filename, staging_path, source_sha256, size_bytes
-		)
-		SELECT publication_jobs.job_id, ?, ?, ?, ?, ?
-		FROM publication_jobs
-		JOIN jobs ON jobs.id = publication_jobs.job_id
-		WHERE publication_jobs.job_id = ?
+			INSERT INTO publication_source_artifacts (
+				job_id, format, source_filename, source_location_kind, source_location_value, source_sha256, size_bytes
+			)
+			SELECT publication_jobs.job_id, ?, ?, ?, ?, ?, ?
+			FROM publication_jobs
+			JOIN jobs ON jobs.id = publication_jobs.job_id
+			WHERE publication_jobs.job_id = ?
 			AND publication_jobs.format = ?
 			AND jobs.state NOT IN ('succeeded', 'failed')
-	`,
-		input.Upload.Format,
-		input.Upload.SourceFilename,
-		input.Upload.StagingPath,
-		input.Upload.SourceSHA256.String(),
-		input.Upload.SizeBytes,
+		`,
+		input.Source.Format,
+		input.Source.SourceFilename,
+		input.Source.Location.Kind,
+		input.Source.Location.Value,
+		input.Source.SourceSHA256.String(),
+		input.Source.SizeBytes,
 		input.JobID,
-		input.Upload.Format,
+		input.Source.Format,
 	)})
 	if err != nil {
-		return catalog.PublicationJobUpload{}, mapRqliteConflict(err, "record publication job upload")
+		return catalog.AcceptedSourceArtifact{}, mapRqliteConflict(err, "record publication source artifact")
 	}
-	if err := store.requireUploadRecorded(ctx, results[0], input.JobID); err != nil {
-		return catalog.PublicationJobUpload{}, err
+	if err := store.requireSourceArtifactRecorded(ctx, results[0], input.JobID); err != nil {
+		return catalog.AcceptedSourceArtifact{}, err
 	}
 
-	return input.Upload, nil
+	return input.Source, nil
 }
 
 // GetJob returns a generic job by ID.
@@ -300,11 +298,11 @@ func (store *Store) ListIncompletePublicationJobs(ctx context.Context) ([]catalo
 		if err != nil {
 			return nil, err
 		}
-		uploads, err := store.listPublicationJobUploads(ctx, job.ID)
+		sources, err := store.listPublicationSourceArtifacts(ctx, job.ID)
 		if err != nil {
 			return nil, err
 		}
-		job.Uploads = uploads
+		job.Sources = sources
 		jobs = append(jobs, job)
 	}
 
@@ -313,19 +311,18 @@ func (store *Store) ListIncompletePublicationJobs(ctx context.Context) ([]catalo
 
 func insertJobStatement(job catalog.Job) statement {
 	return sqlStatement(`
-		INSERT INTO jobs (
-			id, kind, state, phase, progress_percent, active_key, staging_path,
-			created_at, updated_at
-		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`,
+			INSERT INTO jobs (
+				id, kind, state, phase, progress_percent, active_key,
+				created_at, updated_at
+			)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`,
 		job.ID,
 		job.Kind,
 		job.State,
 		job.Phase,
 		job.ProgressPercent,
 		job.ActiveKey,
-		job.StagingPath,
 		formatTimestamp(job.CreatedAt),
 		formatTimestamp(job.UpdatedAt),
 	)
@@ -349,19 +346,20 @@ func insertPublicationJobStatement(input catalog.CreatePublicationJobInput) stat
 	)
 }
 
-func insertPublicationJobUploadStatement(jobID catalog.JobID, upload catalog.PublicationJobUpload) statement {
+func insertPublicationSourceArtifactStatement(jobID catalog.JobID, source catalog.AcceptedSourceArtifact) statement {
 	return sqlStatement(`
-		INSERT INTO publication_job_uploads (
-			job_id, format, source_filename, staging_path, source_sha256, size_bytes
-		)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`,
+			INSERT INTO publication_source_artifacts (
+				job_id, format, source_filename, source_location_kind, source_location_value, source_sha256, size_bytes
+			)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`,
 		jobID,
-		upload.Format,
-		upload.SourceFilename,
-		upload.StagingPath,
-		upload.SourceSHA256.String(),
-		upload.SizeBytes,
+		source.Format,
+		source.SourceFilename,
+		source.Location.Kind,
+		source.Location.Value,
+		source.SourceSHA256.String(),
+		source.SizeBytes,
 	)
 }
 
@@ -399,11 +397,11 @@ func (store *Store) getPublicationJob(ctx context.Context, id catalog.JobID) (ca
 	if err != nil {
 		return catalog.PublicationJob{}, err
 	}
-	uploads, err := store.listPublicationJobUploads(ctx, id)
+	sources, err := store.listPublicationSourceArtifacts(ctx, id)
 	if err != nil {
 		return catalog.PublicationJob{}, err
 	}
-	job.Uploads = uploads
+	job.Sources = sources
 
 	return job, nil
 }
@@ -434,9 +432,6 @@ func scanJob(row map[string]any) (catalog.Job, error) {
 		return catalog.Job{}, err
 	}
 	if job.ActiveKey, err = stringValue(row, "active_key"); err != nil {
-		return catalog.Job{}, err
-	}
-	if job.StagingPath, err = stringValue(row, "staging_path"); err != nil {
 		return catalog.Job{}, err
 	}
 	if job.FailureMessage, err = optionalStringValue(row, "failure_message"); err != nil {
@@ -510,60 +505,65 @@ func scanPublicationJob(row map[string]any) (catalog.PublicationJob, error) {
 	return publicationJob, nil
 }
 
-func (store *Store) listPublicationJobUploads(
+func (store *Store) listPublicationSourceArtifacts(
 	ctx context.Context,
 	id catalog.JobID,
-) ([]catalog.PublicationJobUpload, error) {
+) ([]catalog.AcceptedSourceArtifact, error) {
 	rows, err := store.client.query(ctx, `
-		SELECT format, source_filename, staging_path, source_sha256, size_bytes
-		FROM publication_job_uploads
-		WHERE job_id = ?
-		ORDER BY format
+			SELECT format, source_filename, source_location_kind, source_location_value, source_sha256, size_bytes
+			FROM publication_source_artifacts
+			WHERE job_id = ?
+			ORDER BY format
 	`, id)
 	if err != nil {
-		return nil, fmt.Errorf("list publication job uploads: %w", err)
+		return nil, fmt.Errorf("list publication source artifacts: %w", err)
 	}
 
-	uploads := make([]catalog.PublicationJobUpload, 0, len(rows))
+	sources := make([]catalog.AcceptedSourceArtifact, 0, len(rows))
 	for _, row := range rows {
-		upload, err := scanPublicationJobUpload(row)
+		source, err := scanPublicationSourceArtifact(row)
 		if err != nil {
 			return nil, err
 		}
-		uploads = append(uploads, upload)
+		sources = append(sources, source)
 	}
 
-	return uploads, nil
+	return sources, nil
 }
 
-func scanPublicationJobUpload(row map[string]any) (catalog.PublicationJobUpload, error) {
-	var upload catalog.PublicationJobUpload
+func scanPublicationSourceArtifact(row map[string]any) (catalog.AcceptedSourceArtifact, error) {
+	var source catalog.AcceptedSourceArtifact
 	var err error
 
 	format, err := stringValue(row, "format")
 	if err != nil {
-		return catalog.PublicationJobUpload{}, err
+		return catalog.AcceptedSourceArtifact{}, err
 	}
-	upload.Format = catalog.ImageFormat(format)
-	if upload.SourceFilename, err = stringValue(row, "source_filename"); err != nil {
-		return catalog.PublicationJobUpload{}, err
+	source.Format = catalog.ImageFormat(format)
+	if source.SourceFilename, err = stringValue(row, "source_filename"); err != nil {
+		return catalog.AcceptedSourceArtifact{}, err
 	}
-	if upload.StagingPath, err = stringValue(row, "staging_path"); err != nil {
-		return catalog.PublicationJobUpload{}, err
+	locationKind, err := stringValue(row, "source_location_kind")
+	if err != nil {
+		return catalog.AcceptedSourceArtifact{}, err
+	}
+	source.Location.Kind = catalog.SourceLocationKind(locationKind)
+	if source.Location.Value, err = stringValue(row, "source_location_value"); err != nil {
+		return catalog.AcceptedSourceArtifact{}, err
 	}
 	sourceSHA256, err := stringValue(row, "source_sha256")
 	if err != nil {
-		return catalog.PublicationJobUpload{}, err
+		return catalog.AcceptedSourceArtifact{}, err
 	}
-	upload.SourceSHA256, err = cas.ParseSHA256Digest(sourceSHA256)
+	source.SourceSHA256, err = cas.ParseSHA256Digest(sourceSHA256)
 	if err != nil {
-		return catalog.PublicationJobUpload{}, fmt.Errorf("parse publication job upload source digest: %w", err)
+		return catalog.AcceptedSourceArtifact{}, fmt.Errorf("parse publication source artifact digest: %w", err)
 	}
-	if upload.SizeBytes, err = int64Value(row, "size_bytes"); err != nil {
-		return catalog.PublicationJobUpload{}, err
+	if source.SizeBytes, err = int64Value(row, "size_bytes"); err != nil {
+		return catalog.AcceptedSourceArtifact{}, err
 	}
 
-	return upload, nil
+	return source, nil
 }
 
 func (store *Store) activePublicationExists(ctx context.Context, activeKey string) (bool, error) {
@@ -593,7 +593,7 @@ func activePublicationError(identity catalog.VariantIdentity, format catalog.Ima
 	return fmt.Errorf("%w: %s", catalog.ErrActivePublication, catalog.PublicationActiveKey(identity, format))
 }
 
-func (store *Store) requireUploadRecorded(ctx context.Context, result result, jobID catalog.JobID) error {
+func (store *Store) requireSourceArtifactRecorded(ctx context.Context, result result, jobID catalog.JobID) error {
 	affected, err := resultRowsAffected(result)
 	if err != nil {
 		return err

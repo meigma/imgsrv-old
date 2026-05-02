@@ -1,6 +1,6 @@
 ---
 title: Catalog And Storage Architecture
-description: The architecture for release identity, immutable catalog records, aliases, staging, and CAS storage.
+description: The architecture for release identity, immutable catalog records, aliases, upload scratch, working sources, and CAS storage.
 ---
 
 # Catalog And Storage Architecture
@@ -92,6 +92,8 @@ publication jobs after restart.
 
 At minimum, the durable state needs to represent:
 
+- upload sessions with upload backend identity, intake status, expiration, and
+  claimed publication job linkage
 - releases, release versions, image variants, and descriptive metadata
 - image variant formats with source filenames, source digests, CAS blob digests,
   and visibility state
@@ -103,6 +105,8 @@ At minimum, the durable state needs to represent:
   materializations
 - generic job state, progress, failure details, and workflow-specific
   publication details
+- accepted publication source artifacts with typed source locations, source
+  filenames, source digests, and sizes
 
 The exact schema can evolve during implementation. The architectural requirement
 is that generated read responses and direct-download lookups come from a
@@ -126,15 +130,19 @@ when no non-tombstoned catalog record still references it.
 
 ## Default File-Backed Layout
 
-The default local deployment separates durable state, staging, and immutable
-blobs on one data volume:
+The default local deployment separates durable state, upload scratch, working
+sources, and immutable blobs on one data volume:
 
 ```text
 /data/imgsvr/
   state/
     imgsvr.db
 
-  staging/
+  uploads/
+    multipart/
+    tus/
+
+  working/
     jobs/<job_id>/
 
   cas/
@@ -144,6 +152,17 @@ blobs on one data volume:
       bb/
         bbb...
 ```
+
+The upload directory is owned by the upload backend, such as `tusd` filestore.
+The working directory is owned by imgsrv publication jobs. Completed uploads are
+claimed into working sources before processing, and jobs read from working
+sources rather than from upload backend files. Remote storage is the publication
+sink, not the place where upload-session processing or source validation runs.
+
+When resumable uploads are enabled, the upload and working directories must be
+local filesystem paths with compatible move or hardlink semantics. The service
+should fail startup if the configured local upload and working paths cannot
+support the claim operation safely.
 
 The application CAS storage contract is `internal/cas.Store`. The default
 runtime adapter is imgsrv's local filesystem CAS at `cas/`, preserving durable
@@ -175,8 +194,10 @@ contract.
 
 Clients must never observe a half-published image.
 
-The worker first stages and validates files, computes format digests, generates
-materialization blobs when requested, promotes finalized blobs into CAS, and then
-commits catalog and job state in one atomic store operation. Generated read
-responses must not include records whose referenced blobs are not already present
-in CAS.
+The upload reconciler first converges completed upload sessions into accepted
+source artifacts in the working directory. The publication worker then reads
+accepted source artifacts, validates files, computes format digests, generates
+materialization blobs when requested, writes finalized blobs to the configured
+remote sink, and then commits catalog and job state in one atomic store
+operation. Generated read responses must not include records whose referenced
+blobs are not already present in the sink.

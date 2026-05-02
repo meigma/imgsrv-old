@@ -76,12 +76,110 @@ func TestPublicationActiveKeyPreservesFieldBoundaries(t *testing.T) {
 	)
 }
 
+func TestCreatePublicationJobWithSourceInputValidateRejectsMismatchedFormat(t *testing.T) {
+	digest, err := cas.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	require.NoError(t, err)
+
+	err = CreatePublicationJobWithSourceInput{
+		Job: CreatePublicationJobInput{
+			ID: "job_01",
+			Identity: VariantIdentity{
+				ReleaseName:  "ubuntu",
+				Version:      "1",
+				OS:           "ubuntu",
+				Architecture: "x86_64",
+				Variant:      "default",
+			},
+			Format:              ImageFormatQCOW2,
+			PublishMetadataJSON: `{"release_name":"ubuntu","version":"1","os":"ubuntu","architecture":"x86_64","variant":"default"}`,
+			CreatedAt:           time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC),
+		},
+		Source: AcceptedSourceArtifact{
+			Format:         ImageFormat("raw"),
+			SourceFilename: "disk.raw",
+			Location:       SourceLocation{Kind: SourceLocationLocalPath, Value: "/tmp/disk.raw"},
+			SourceSHA256:   digest,
+			SizeBytes:      123,
+		},
+	}.Validate()
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.Contains(t, err.Error(), "source format must match")
+}
+
 func TestImageFormatValidate(t *testing.T) {
 	require.NoError(t, ImageFormatQCOW2.Validate())
 
 	err := ImageFormat("iso").Validate()
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrInvalid)
+}
+
+func TestSourceLocationValidate(t *testing.T) {
+	require.NoError(t, SourceLocation{
+		Kind:  SourceLocationLocalPath,
+		Value: "/tmp/imgsrv/source.qcow2",
+	}.Validate())
+
+	tests := []struct {
+		name     string
+		location SourceLocation
+	}{
+		{name: "empty kind", location: SourceLocation{Value: "/tmp/source.qcow2"}},
+		{name: "unknown kind", location: SourceLocation{Kind: "object", Value: "bucket/key"}},
+		{name: "empty value", location: SourceLocation{Kind: SourceLocationLocalPath}},
+		{name: "blank value", location: SourceLocation{Kind: SourceLocationLocalPath, Value: "  "}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.location.Validate()
+
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrInvalid)
+		})
+	}
+}
+
+func TestAcceptedSourceArtifactValidate(t *testing.T) {
+	digest, err := cas.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	require.NoError(t, err)
+	valid := AcceptedSourceArtifact{
+		Format:         ImageFormatQCOW2,
+		SourceFilename: "disk.qcow2",
+		Location: SourceLocation{
+			Kind:  SourceLocationLocalPath,
+			Value: "/tmp/imgsrv/source.qcow2",
+		},
+		SourceSHA256: digest,
+		SizeBytes:    123,
+	}
+
+	require.NoError(t, valid.Validate())
+
+	tests := []struct {
+		name   string
+		mutate func(*AcceptedSourceArtifact)
+	}{
+		{name: "invalid format", mutate: func(source *AcceptedSourceArtifact) { source.Format = "iso" }},
+		{name: "empty filename", mutate: func(source *AcceptedSourceArtifact) { source.SourceFilename = "" }},
+		{name: "empty location", mutate: func(source *AcceptedSourceArtifact) { source.Location.Value = "" }},
+		{name: "invalid digest", mutate: func(source *AcceptedSourceArtifact) { source.SourceSHA256 = "invalid" }},
+		{name: "negative size", mutate: func(source *AcceptedSourceArtifact) { source.SizeBytes = -1 }},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			source := valid
+			test.mutate(&source)
+
+			err := source.Validate()
+
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrInvalid)
+		})
+	}
 }
 
 func TestAliasTypeValidate(t *testing.T) {

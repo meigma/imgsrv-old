@@ -31,7 +31,8 @@ received -> validating -> packaging -> publishing -> published
 The exact internal phase names can change if implementation proves a better
 shape, but the architecture requires durable generic state for:
 
-- upload accepted and staged
+- upload session created or resumed
+- upload completed into an accepted source artifact
 - validation or processing in progress
 - publication complete
 - publication failed with useful failure detail
@@ -39,24 +40,67 @@ shape, but the architecture requires durable generic state for:
 Only a `succeeded` publication job whose catalog transaction committed feeds
 read projections and direct-download lookup.
 
+## Upload Session Lifecycle
+
+Resumable upload sessions are durable intake state, separate from publication
+jobs. A session tracks the upload backend identity, publisher metadata, expected
+format, current status, expiration, and the publication job created after the
+completed upload is claimed.
+
+The upload backend owns mutable upload bytes under the local upload directory.
+imgsrv owns the working directory. Claiming a finished upload moves or links the
+completed upload into the working directory, validates that local source, records
+an accepted source artifact, and queues the publication job. The claim operation
+must be idempotent so a tus finish hook, startup recovery, and periodic
+reconciliation can all call it safely.
+
+Conceptual upload-session states are:
+
+- `uploading`
+- `finished_unclaimed`
+- `claiming`
+- `claimed`
+- `abandoned`
+
+The implementation encodes this boundary as imgsrv-owned upload-session,
+backend-reference, completed-upload, working-source, and accepted-source-artifact
+types. Transport adapters such as multipart intake or future tusd integration
+may produce completed uploads, but they do not write catalog jobs directly and
+they do not expose backend-owned paths as durable publication state.
+
 ## Startup Recovery
 
 The v1 worker runs in the same Go binary as the API server. Because publication
 is I/O-heavy and may be interrupted, job state must be durable enough for startup
 recovery.
 
-On startup, the service should inspect incomplete jobs and either resume them or
-mark stale work as failed. The goal is architectural consistency: restart must
-not expose half-published images or permanently hide the fact that a received
-upload did not finish.
+On startup, the service should inspect incomplete upload sessions and incomplete
+jobs. Finished-but-unclaimed uploads are claimed into working sources and queued
+as publication jobs. Incomplete jobs are resumed or marked stale as failed. The
+goal is architectural consistency: restart must not expose half-published images
+or permanently hide the fact that a received upload did not finish.
 
 Recovery uses the same source-of-truth boundaries as normal publication:
 
-- staged files live under the job staging directory
+- upload sessions record mutable transport state and expiration
+- accepted source artifacts carry the typed source locations needed for resume
 - CAS files are immutable
 - catalog visibility comes from committed SQLite records
 - direct downloads include only active formats
 - simplestreams output includes only active Incus materializations
+
+## Upload Reconciler
+
+The upload reconciler is the durable recovery component for resumable intake. It
+runs on startup and periodically while the service is active. It scans durable
+upload sessions, checks the local upload backend state, calls the same
+claim-finished-upload path used by tus finish hooks, and expires uploads that
+have not completed within policy.
+
+Tus hooks are wake-up signals, not authority. If a hook is missed, fails, or
+races another process, the reconciler must still converge the durable session to
+either `claimed` with a queued publication job or `abandoned` with local upload
+state cleaned according to policy.
 
 ## Failure Model
 
@@ -68,6 +112,11 @@ calculation, CAS promotion, or catalog publication fails, the job state moves to
 `failed` and the previous published catalog remains valid. A failed job should
 include enough detail for a publisher or administrator to decide whether to
 retry, replace the input, or clean up staged state.
+
+Upload intake failure is represented in upload-session state. Expired or
+explicitly terminated upload sessions can be marked abandoned without creating a
+publication job. A finished upload that cannot be claimed should remain visible
+to reconciliation until it is either claimed or intentionally abandoned.
 
 The design does not require a full operational playbook at this stage.
 
@@ -112,9 +161,11 @@ The v1 architecture deliberately starts with:
 
 - one Go binary
 - an in-process worker
+- an in-process upload reconciler
 - one active publication by default
 - SQLite state
-- staged files and imgsrv's local filesystem CAS on one data volume by default
+- local accepted source artifacts and imgsrv's local filesystem CAS on one data
+  volume by default
 - server-mediated direct downloads, with optional backend redirects
 
 Separate worker services, distributed queues, external databases, richer policy,
