@@ -5,33 +5,45 @@ import (
 	"time"
 )
 
-// JobState is the durable lifecycle state for a publication job.
+// JobKind identifies the workflow a durable job belongs to.
+type JobKind string
+
+const (
+	// JobKindPublication identifies a job that publishes an image format.
+	JobKindPublication JobKind = "publication"
+)
+
+// Validate verifies that the job kind is supported by the current catalog.
+func (kind JobKind) Validate() error {
+	switch kind {
+	case JobKindPublication:
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid job kind %q", ErrInvalid, kind)
+	}
+}
+
+// JobState is the generic durable lifecycle state for a job.
 type JobState string
 
 const (
-	// JobReceived means the upload was accepted and staged.
-	JobReceived JobState = "received"
+	// JobQueued means the job has been accepted but processing has not started.
+	JobQueued JobState = "queued"
 
-	// JobValidating means validation work is in progress.
-	JobValidating JobState = "validating"
+	// JobRunning means the job is actively being processed.
+	JobRunning JobState = "running"
 
-	// JobPackaging means digest and packaging work is in progress.
-	JobPackaging JobState = "packaging"
+	// JobSucceeded means the job completed successfully.
+	JobSucceeded JobState = "succeeded"
 
-	// JobPublishing means catalog publication is in progress.
-	JobPublishing JobState = "publishing"
-
-	// JobPublished means publication completed successfully.
-	JobPublished JobState = "published"
-
-	// JobFailed means publication failed and will not continue automatically.
+	// JobFailed means the job failed and will not continue automatically.
 	JobFailed JobState = "failed"
 )
 
-// Validate verifies that the job state is one of the catalog lifecycle states.
+// Validate verifies that the job state is one of the generic lifecycle states.
 func (state JobState) Validate() error {
 	switch state {
-	case JobReceived, JobValidating, JobPackaging, JobPublishing, JobPublished, JobFailed:
+	case JobQueued, JobRunning, JobSucceeded, JobFailed:
 		return nil
 	default:
 		return fmt.Errorf("%w: invalid job state %q", ErrInvalid, state)
@@ -41,43 +53,67 @@ func (state JobState) Validate() error {
 // Incomplete reports whether the state should be considered unfinished during startup recovery.
 func (state JobState) Incomplete() bool {
 	switch state {
-	case JobReceived, JobValidating, JobPackaging, JobPublishing:
+	case JobQueued, JobRunning:
 		return true
-	case JobPublished, JobFailed:
+	case JobSucceeded, JobFailed:
 		return false
 	default:
 		return false
 	}
 }
 
-// PublicationJob describes durable publication job state.
-type PublicationJob struct {
-	// ID identifies the publication job.
+// JobPhase is caller-facing workflow progress detail.
+type JobPhase string
+
+const (
+	// JobPhaseReceived means a publication upload was accepted and staged.
+	JobPhaseReceived JobPhase = "received"
+
+	// JobPhaseValidating means publication validation work is in progress.
+	JobPhaseValidating JobPhase = "validating"
+
+	// JobPhasePackaging means publication digest and packaging work is in progress.
+	JobPhasePackaging JobPhase = "packaging"
+
+	// JobPhasePublishing means catalog publication is in progress.
+	JobPhasePublishing JobPhase = "publishing"
+
+	// JobPhasePublished means publication completed successfully.
+	JobPhasePublished JobPhase = "published"
+)
+
+// Validate verifies that the job phase is supported by the current catalog.
+func (phase JobPhase) Validate() error {
+	switch phase {
+	case JobPhaseReceived, JobPhaseValidating, JobPhasePackaging, JobPhasePublishing, JobPhasePublished:
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid job phase %q", ErrInvalid, phase)
+	}
+}
+
+// Job describes generic durable job execution state.
+type Job struct {
+	// ID identifies the job.
 	ID JobID
 
-	// State is the current durable job lifecycle state.
+	// Kind identifies the workflow that owns the job.
+	Kind JobKind
+
+	// State is the generic durable job lifecycle state.
 	State JobState
+
+	// Phase is workflow-specific caller-facing progress detail.
+	Phase JobPhase
 
 	// ProgressPercent is caller-facing progress from 0 through 100.
 	ProgressPercent int
 
-	// Identity is the image variant identity being published.
-	Identity VariantIdentity
-
-	// Format is the directly downloadable image format being published.
-	Format ImageFormat
+	// ActiveKey is the workflow-specific key used to prevent duplicate active work.
+	ActiveKey string
 
 	// StagingPath is the service-owned staging directory or file path for this job.
 	StagingPath string
-
-	// PublishMetadataJSON is the original structured publish metadata.
-	PublishMetadataJSON string
-
-	// ImageVariantID is set after the job publishes an image variant.
-	ImageVariantID ImageVariantID
-
-	// ImageFormatID is set after the job publishes an image format.
-	ImageFormatID ImageVariantFormatID
 
 	// FailureMessage explains why a failed job stopped.
 	FailureMessage string
@@ -93,12 +129,33 @@ type PublicationJob struct {
 
 	// FinishedAt is when processing finished, if known.
 	FinishedAt *time.Time
-
-	// Uploads are staged format uploads recorded for the job.
-	Uploads []JobUpload
 }
 
-// CreatePublicationJobInput creates a durable received publication job.
+// PublicationJob describes durable publication workflow state.
+type PublicationJob struct {
+	// Job is the generic durable execution state.
+	Job
+
+	// Identity is the image variant identity being published.
+	Identity VariantIdentity
+
+	// Format is the directly downloadable image format being published.
+	Format ImageFormat
+
+	// PublishMetadataJSON is the original structured publish metadata.
+	PublishMetadataJSON string
+
+	// ImageVariantID is set after the job publishes an image variant.
+	ImageVariantID ImageVariantID
+
+	// ImageFormatID is set after the job publishes an image format.
+	ImageFormatID ImageVariantFormatID
+
+	// Uploads are staged format uploads recorded for the publication job.
+	Uploads []PublicationJobUpload
+}
+
+// CreatePublicationJobInput creates a durable queued publication job.
 type CreatePublicationJobInput struct {
 	// ID identifies the new job.
 	ID JobID
@@ -119,7 +176,7 @@ type CreatePublicationJobInput struct {
 	CreatedAt time.Time
 }
 
-// Validate verifies the create-job input.
+// Validate verifies the create-publication-job input.
 func (input CreatePublicationJobInput) Validate() error {
 	if err := input.ID.Validate(); err != nil {
 		return err
@@ -143,13 +200,21 @@ func (input CreatePublicationJobInput) Validate() error {
 	return nil
 }
 
-// SetPublicationJobStateInput updates caller-facing job progress state.
-type SetPublicationJobStateInput struct {
+// ActiveKey returns the generic active-work key for the publication job.
+func (input CreatePublicationJobInput) ActiveKey() string {
+	return PublicationActiveKey(input.Identity, input.Format)
+}
+
+// SetJobStateInput updates caller-facing job progress state.
+type SetJobStateInput struct {
 	// ID identifies the job to update.
 	ID JobID
 
-	// State is the new job state.
+	// State is the new generic job state.
 	State JobState
+
+	// Phase is the workflow-specific progress phase.
+	Phase JobPhase
 
 	// ProgressPercent is caller-facing progress from 0 through 100.
 	ProgressPercent int
@@ -165,18 +230,21 @@ type SetPublicationJobStateInput struct {
 }
 
 // Validate verifies the state-update input.
-func (input SetPublicationJobStateInput) Validate() error {
+func (input SetJobStateInput) Validate() error {
 	if err := input.ID.Validate(); err != nil {
 		return err
 	}
 	if err := input.State.Validate(); err != nil {
 		return err
 	}
-	if input.State == JobPublished {
-		return fmt.Errorf("%w: published state requires complete publication", ErrInvalid)
+	if input.State == JobSucceeded {
+		return fmt.Errorf("%w: succeeded state requires workflow completion", ErrInvalid)
 	}
 	if input.State == JobFailed {
-		return fmt.Errorf("%w: failed state requires fail publication job", ErrInvalid)
+		return fmt.Errorf("%w: failed state requires fail job", ErrInvalid)
+	}
+	if err := input.Phase.Validate(); err != nil {
+		return err
 	}
 	if input.ProgressPercent < 0 || input.ProgressPercent > 100 {
 		return fmt.Errorf("%w: progress percent must be between 0 and 100", ErrInvalid)
@@ -188,8 +256,8 @@ func (input SetPublicationJobStateInput) Validate() error {
 	return nil
 }
 
-// FailPublicationJobInput marks a publication job failed.
-type FailPublicationJobInput struct {
+// FailJobInput marks a job failed.
+type FailJobInput struct {
 	// ID identifies the job to fail.
 	ID JobID
 
@@ -201,7 +269,7 @@ type FailPublicationJobInput struct {
 }
 
 // Validate verifies the fail-job input.
-func (input FailPublicationJobInput) Validate() error {
+func (input FailJobInput) Validate() error {
 	if err := input.ID.Validate(); err != nil {
 		return err
 	}
@@ -213,4 +281,23 @@ func (input FailPublicationJobInput) Validate() error {
 	}
 
 	return nil
+}
+
+// PublicationActiveKey returns the active-work key for one publication identity.
+func PublicationActiveKey(identity VariantIdentity, format ImageFormat) string {
+	return fmt.Sprintf(
+		"release_name=%d:%s|version=%d:%s|os=%d:%s|architecture=%d:%s|variant=%d:%s|format=%d:%s",
+		len(identity.ReleaseName),
+		identity.ReleaseName,
+		len(identity.Version),
+		identity.Version,
+		len(identity.OS),
+		identity.OS,
+		len(identity.Architecture),
+		identity.Architecture,
+		len(identity.Variant),
+		identity.Variant,
+		len(format),
+		format,
+	)
 }

@@ -109,8 +109,9 @@ image-format support are future evolution points, not v1 requirements.
 ## Document Map
 
 - [Publishing Architecture](./publishing.md)
-  describes the write API, accepted inputs, publication job model, metadata
-  responsibility, idempotency, aliases, and security boundary.
+  describes the write API, accepted inputs, generic job lookup surface,
+  publication job details, metadata responsibility, idempotency, aliases, and
+  security boundary.
 - [Catalog And Storage Architecture](./catalog-and-storage.md)
   describes release identity, immutable release versions and variants, aliases,
   stored formats, materializations, tombstone delete, catalog state, staging,
@@ -126,5 +127,5 @@ image-format support are future evolution points, not v1 requirements.
   describes the runtime split between `imgsvr`, optional edge infrastructure,
   routing, HTTPS, server-mediated downloads, caching, and the scaling boundary.
 - [Lifecycle Architecture](./lifecycle.md)
-  describes publication lifecycle state, restart recovery, failed jobs,
-  authenticated delete, retention posture, and planned evolution.
+  describes generic job lifecycle state, publication phases, restart recovery,
+  failed jobs, authenticated delete, retention posture, and planned evolution.

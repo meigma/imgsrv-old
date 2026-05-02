@@ -11,21 +11,38 @@ import (
 )
 
 func TestJobStateValidate(t *testing.T) {
-	require.NoError(t, JobPublishing.Validate())
+	require.NoError(t, JobRunning.Validate())
 
-	err := JobState("queued").Validate()
+	err := JobState("publishing").Validate()
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrInvalid)
 }
 
-func TestSetPublicationJobStateInputValidateRejectsTerminalStates(t *testing.T) {
-	tests := []JobState{JobPublished, JobFailed}
+func TestJobKindValidate(t *testing.T) {
+	require.NoError(t, JobKindPublication.Validate())
+
+	err := JobKind("scan").Validate()
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrInvalid)
+}
+
+func TestJobPhaseValidate(t *testing.T) {
+	require.NoError(t, JobPhasePublishing.Validate())
+
+	err := JobPhase("queued").Validate()
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrInvalid)
+}
+
+func TestSetJobStateInputValidateRejectsTerminalStates(t *testing.T) {
+	tests := []JobState{JobSucceeded, JobFailed}
 
 	for _, state := range tests {
 		t.Run(string(state), func(t *testing.T) {
-			err := SetPublicationJobStateInput{
+			err := SetJobStateInput{
 				ID:              "job_01",
 				State:           state,
+				Phase:           JobPhasePublished,
 				ProgressPercent: 100,
 				UpdatedAt:       time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC),
 			}.Validate()
@@ -34,6 +51,29 @@ func TestSetPublicationJobStateInputValidateRejectsTerminalStates(t *testing.T) 
 			assert.ErrorIs(t, err, ErrInvalid)
 		})
 	}
+}
+
+func TestPublicationActiveKeyPreservesFieldBoundaries(t *testing.T) {
+	first := VariantIdentity{
+		ReleaseName:  "a/b",
+		Version:      "c",
+		OS:           "ubuntu",
+		Architecture: "x86_64",
+		Variant:      "default",
+	}
+	second := VariantIdentity{
+		ReleaseName:  "a",
+		Version:      "b/c",
+		OS:           "ubuntu",
+		Architecture: "x86_64",
+		Variant:      "default",
+	}
+
+	assert.NotEqual(
+		t,
+		PublicationActiveKey(first, ImageFormatQCOW2),
+		PublicationActiveKey(second, ImageFormatQCOW2),
+	)
 }
 
 func TestImageFormatValidate(t *testing.T) {

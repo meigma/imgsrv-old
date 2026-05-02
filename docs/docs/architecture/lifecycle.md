@@ -13,23 +13,31 @@ It does not define day-2 operations, disaster recovery, or runbooks.
 
 ## Publication Lifecycle
 
-An image moves through a durable job lifecycle before it becomes visible through
-direct downloads or materialization projections:
+A publication job moves through the generic durable job state machine before its
+result becomes visible through direct downloads or materialization projections:
+
+```text
+queued -> running -> succeeded
+    \        \-----> failed
+     \------------> failed
+```
+
+Publication-specific progress is reported as phases:
 
 ```text
 received -> validating -> packaging -> publishing -> published
-                                      \-> failed
 ```
 
-The exact internal step names can change if implementation proves a better
-shape, but the architecture requires durable state for:
+The exact internal phase names can change if implementation proves a better
+shape, but the architecture requires durable generic state for:
 
 - upload accepted and staged
 - validation or processing in progress
 - publication complete
 - publication failed with useful failure detail
 
-Only the `published` state feeds read projections and direct-download lookup.
+Only a `succeeded` publication job whose catalog transaction committed feeds
+read projections and direct-download lookup.
 
 ## Startup Recovery
 
@@ -56,7 +64,7 @@ Publication failure is represented in job state, not by partially mutating the
 published catalog.
 
 If validation, checksumming, optional materialization generation, fingerprint
-calculation, CAS promotion, or catalog publication fails, the job moves to
+calculation, CAS promotion, or catalog publication fails, the job state moves to
 `failed` and the previous published catalog remains valid. A failed job should
 include enough detail for a publisher or administrator to decide whether to
 retry, replace the input, or clean up staged state.

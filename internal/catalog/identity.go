@@ -20,7 +20,7 @@ type ImageVariantFormatID string
 // IncusMaterializationID identifies an Incus projection for a stored image format.
 type IncusMaterializationID string
 
-// JobID identifies a publication job.
+// JobID identifies a durable job.
 type JobID string
 
 // Release describes a long-lived image line.

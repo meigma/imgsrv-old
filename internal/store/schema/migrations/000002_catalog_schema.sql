@@ -102,36 +102,46 @@ CREATE UNIQUE INDEX incus_image_materializations_format_unique_idx
 CREATE UNIQUE INDEX incus_image_materializations_product_key_unique_idx
     ON incus_image_materializations (simplestreams_product_key);
 
-CREATE TABLE publication_jobs (
+CREATE TABLE jobs (
     id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('publication')),
     state TEXT NOT NULL CHECK (
-        state IN ('received', 'validating', 'packaging', 'publishing', 'published', 'failed')
+        state IN ('queued', 'running', 'succeeded', 'failed')
+    ),
+    phase TEXT NOT NULL CHECK (
+        phase IN ('received', 'validating', 'packaging', 'publishing', 'published')
     ),
     progress_percent INTEGER NOT NULL DEFAULT 0 CHECK (
         progress_percent >= 0 AND progress_percent <= 100
     ),
+    active_key TEXT NOT NULL,
+    staging_path TEXT NOT NULL,
+    failure_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT
+);
+
+CREATE UNIQUE INDEX jobs_active_key_unique_idx
+    ON jobs (kind, active_key)
+    WHERE state IN ('queued', 'running');
+
+CREATE TABLE publication_jobs (
+    job_id TEXT PRIMARY KEY,
     release_name TEXT NOT NULL,
     version TEXT NOT NULL,
     os TEXT NOT NULL,
     architecture TEXT NOT NULL,
     variant TEXT NOT NULL,
     format TEXT NOT NULL CHECK (format IN ('qcow2')),
-    staging_path TEXT NOT NULL,
     publish_metadata_json TEXT NOT NULL,
     image_variant_id TEXT,
     image_format_id TEXT,
-    failure_message TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    started_at TEXT,
-    finished_at TEXT,
+    FOREIGN KEY (job_id) REFERENCES jobs (id),
     FOREIGN KEY (image_variant_id) REFERENCES image_variants (id),
     FOREIGN KEY (image_format_id) REFERENCES image_variant_formats (id)
 );
-
-CREATE UNIQUE INDEX publication_jobs_active_identity_unique_idx
-    ON publication_jobs (release_name, version, os, architecture, variant, format)
-    WHERE state IN ('received', 'validating', 'packaging', 'publishing');
 
 CREATE TABLE publication_job_uploads (
     job_id TEXT NOT NULL,
@@ -141,7 +151,7 @@ CREATE TABLE publication_job_uploads (
     source_sha256 TEXT NOT NULL,
     size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
     PRIMARY KEY (job_id, format),
-    FOREIGN KEY (job_id) REFERENCES publication_jobs (id)
+    FOREIGN KEY (job_id) REFERENCES publication_jobs (job_id)
 );
 
 CREATE TABLE aliases (
@@ -169,7 +179,7 @@ CREATE TABLE alias_movements (
     FOREIGN KEY (alias_id) REFERENCES aliases (id),
     FOREIGN KEY (from_release_version_id) REFERENCES release_versions (id),
     FOREIGN KEY (to_release_version_id) REFERENCES release_versions (id),
-    FOREIGN KEY (job_id) REFERENCES publication_jobs (id)
+    FOREIGN KEY (job_id) REFERENCES jobs (id)
 );
 
 -- +goose Down
@@ -177,8 +187,9 @@ DROP TABLE alias_movements;
 DROP INDEX aliases_release_alias_unique_idx;
 DROP TABLE aliases;
 DROP TABLE publication_job_uploads;
-DROP INDEX publication_jobs_active_identity_unique_idx;
 DROP TABLE publication_jobs;
+DROP INDEX jobs_active_key_unique_idx;
+DROP TABLE jobs;
 DROP INDEX incus_image_materializations_product_key_unique_idx;
 DROP INDEX incus_image_materializations_format_unique_idx;
 DROP TABLE incus_image_materializations;

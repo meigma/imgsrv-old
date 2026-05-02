@@ -170,7 +170,8 @@ func TestCompletePublicationBatchDoesNotPublishTerminalJob(t *testing.T) {
 	statements := append(identityStatements, insertPublishedImageVariantStatement(input))
 	statements = append(
 		statements,
-		markJobPublishedStatement(
+		updatePublicationJobResultStatement(input.JobID, input.Variant.ID, input.Format.ID),
+		markPublicationJobSucceededStatement(
 			input.JobID,
 			input.Variant.ID,
 			input.Format.ID,
@@ -203,7 +204,7 @@ func TestAliasMovementDerivesSourceInsideBatch(t *testing.T) {
 		OS:           "ubuntu",
 		Architecture: "x86_64",
 		Variant:      "default",
-	}, catalog.JobPublishing)
+	}, catalog.JobRunning)
 	insertRqliteAlias(t, store, "stable", catalog.AliasMutable, oldInput.Release, oldInput.ReleaseVersion.ID)
 
 	statements, err := store.aliasAssignmentStatement(
@@ -403,24 +404,95 @@ func insertRqlitePublicationJob(
 	t.Helper()
 
 	_, err := store.client.execute(context.Background(), false, []statement{sqlStatement(`
-		INSERT INTO publication_jobs (
-			id, state, progress_percent, release_name, version, os, architecture, variant, format, staging_path,
-			publish_metadata_json, created_at, updated_at
+		INSERT INTO jobs (
+			id, kind, state, phase, progress_percent, active_key, staging_path,
+			failure_message, created_at, updated_at, started_at, finished_at
 		)
-		VALUES (?, ?, 0, ?, ?, ?, ?, ?, 'qcow2', ?, '{}', ?, ?)
+		VALUES (?, 'publication', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		jobID,
 		state,
+		jobPhaseForState(state),
+		jobProgressForState(state),
+		catalog.PublicationActiveKey(identity, catalog.ImageFormatQCOW2),
+		"staging/jobs/"+string(jobID),
+		optionalString(failureMessageForState(state)),
+		formatTimestamp(testRqliteIntegrationTime()),
+		formatTimestamp(testRqliteIntegrationTime()),
+		optionalString(startedAtForState(state)),
+		optionalString(finishedAtForState(state)),
+	), sqlStatement(`
+		INSERT INTO publication_jobs (
+			job_id, release_name, version, os, architecture, variant, format, publish_metadata_json
+		)
+		VALUES (?, ?, ?, ?, ?, ?, 'qcow2', '{}')
+	`,
+		jobID,
 		identity.ReleaseName,
 		identity.Version,
 		identity.OS,
 		identity.Architecture,
 		identity.Variant,
-		"staging/jobs/"+string(jobID),
-		formatTimestamp(testRqliteIntegrationTime()),
-		formatTimestamp(testRqliteIntegrationTime()),
 	)})
 	require.NoError(t, err)
+}
+
+func jobPhaseForState(state catalog.JobState) catalog.JobPhase {
+	switch state {
+	case catalog.JobRunning:
+		return catalog.JobPhasePublishing
+	case catalog.JobSucceeded:
+		return catalog.JobPhasePublished
+	case catalog.JobFailed:
+		return catalog.JobPhasePublishing
+	default:
+		return catalog.JobPhaseReceived
+	}
+}
+
+func jobProgressForState(state catalog.JobState) int {
+	switch state {
+	case catalog.JobRunning:
+		return 50
+	case catalog.JobSucceeded:
+		return 100
+	case catalog.JobFailed:
+		return 50
+	default:
+		return 0
+	}
+}
+
+func failureMessageForState(state catalog.JobState) string {
+	if state == catalog.JobFailed {
+		return "test failure"
+	}
+
+	return ""
+}
+
+func startedAtForState(state catalog.JobState) string {
+	if state == catalog.JobRunning || state == catalog.JobSucceeded || state == catalog.JobFailed {
+		return formatTimestamp(testRqliteIntegrationTime())
+	}
+
+	return ""
+}
+
+func finishedAtForState(state catalog.JobState) string {
+	if state == catalog.JobSucceeded || state == catalog.JobFailed {
+		return formatTimestamp(testRqliteIntegrationTime().Add(time.Minute))
+	}
+
+	return ""
+}
+
+func optionalString(value string) any {
+	if value == "" {
+		return nil
+	}
+
+	return value
 }
 
 func mustRqliteDigest(value string) cas.Digest {

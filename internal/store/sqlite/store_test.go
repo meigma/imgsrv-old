@@ -45,6 +45,7 @@ func TestOpenAppliesCatalogSchema(t *testing.T) {
 		"image_variant_formats",
 		"image_variants",
 		"incus_image_materializations",
+		"jobs",
 		"publication_job_uploads",
 		"publication_jobs",
 		"release_versions",
@@ -63,7 +64,7 @@ func TestOpenAppliesCatalogSchema(t *testing.T) {
 		"image_variants_identity_unique_idx",
 		"incus_image_materializations_format_unique_idx",
 		"incus_image_materializations_product_key_unique_idx",
-		"publication_jobs_active_identity_unique_idx",
+		"jobs_active_key_unique_idx",
 		"release_versions_identity_unique_idx",
 		"releases_name_unique_idx",
 	}
@@ -91,7 +92,9 @@ func TestOpenAppliesCatalogSchema(t *testing.T) {
 		"publication_job_uploads_no_delete",
 		"publication_job_uploads_no_terminal_insert",
 		"publication_job_uploads_no_update",
-		"publication_jobs_no_terminal_update",
+		"jobs_no_terminal_update",
+		"publication_jobs_guard_update",
+		"publication_jobs_no_delete",
 		"release_versions_guard_update",
 		"release_versions_no_delete",
 		"releases_guard_update",
@@ -168,14 +171,47 @@ func TestCatalogSchemaCheckConstraints(t *testing.T) {
 			name: "invalid job state",
 			run: func(t *testing.T, store *Store) {
 				_, err := store.db.ExecContext(context.Background(), `
-					INSERT INTO publication_jobs (
-						id, state, release_name, version, os, architecture, variant, format,
-						staging_path, publish_metadata_json, created_at, updated_at
+					INSERT INTO jobs (
+						id, kind, state, phase, progress_percent, active_key, staging_path, created_at, updated_at
 					)
 					VALUES (
-						'job_invalid_state', 'waiting', 'ubuntu-base', '2026.04.30-1',
-						'ubuntu', 'x86_64', 'default', 'qcow2', 'staging/jobs/job_invalid_state',
-						'{}', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
+						'job_invalid_state', 'publication', 'waiting', 'received', 0,
+						'ubuntu-base/2026.04.30-1/ubuntu/x86_64/default/qcow2',
+						'staging/jobs/job_invalid_state', '2026-04-30T10:00:00Z',
+						'2026-04-30T10:00:00Z'
+					)
+				`)
+				require.Error(t, err)
+			},
+		},
+		{
+			name: "invalid job kind",
+			run: func(t *testing.T, store *Store) {
+				_, err := store.db.ExecContext(context.Background(), `
+					INSERT INTO jobs (
+						id, kind, state, phase, progress_percent, active_key, staging_path, created_at, updated_at
+					)
+					VALUES (
+						'job_invalid_kind', 'scan', 'queued', 'received', 0,
+						'scan/example', 'staging/jobs/job_invalid_kind',
+						'2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
+					)
+				`)
+				require.Error(t, err)
+			},
+		},
+		{
+			name: "invalid job phase",
+			run: func(t *testing.T, store *Store) {
+				_, err := store.db.ExecContext(context.Background(), `
+					INSERT INTO jobs (
+						id, kind, state, phase, progress_percent, active_key, staging_path, created_at, updated_at
+					)
+					VALUES (
+						'job_invalid_phase', 'publication', 'queued', 'scanning', 0,
+						'ubuntu-base/2026.04.30-1/ubuntu/x86_64/default/qcow2',
+						'staging/jobs/job_invalid_phase', '2026-04-30T10:00:00Z',
+						'2026-04-30T10:00:00Z'
 					)
 				`)
 				require.Error(t, err)
@@ -184,15 +220,14 @@ func TestCatalogSchemaCheckConstraints(t *testing.T) {
 		{
 			name: "invalid job format",
 			run: func(t *testing.T, store *Store) {
+				insertGenericJob(t, store, "job_invalid_format", "queued", "received", 0, "job-invalid-format")
 				_, err := store.db.ExecContext(context.Background(), `
 					INSERT INTO publication_jobs (
-						id, state, release_name, version, os, architecture, variant, format,
-						staging_path, publish_metadata_json, created_at, updated_at
+						job_id, release_name, version, os, architecture, variant, format, publish_metadata_json
 					)
 					VALUES (
-						'job_invalid_format', 'received', 'ubuntu-base', '2026.04.30-1',
-						'ubuntu', 'x86_64', 'default', 'iso', 'staging/jobs/job_invalid_format',
-						'{}', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
+						'job_invalid_format', 'ubuntu-base', '2026.04.30-1',
+						'ubuntu', 'x86_64', 'default', 'iso', '{}'
 					)
 				`)
 				require.Error(t, err)
@@ -390,17 +425,17 @@ func TestCatalogSchemaSupportsProjectionQueryShape(t *testing.T) {
 func TestCatalogSchemaRejectsDuplicateActivePublicationJobs(t *testing.T) {
 	store := openTestStore(t)
 
-	insertPublicationJob(t, store, "job_active_one", "received")
+	insertPublicationJob(t, store, "job_active_one", "queued")
 
 	_, err := store.db.ExecContext(context.Background(), `
-		INSERT INTO publication_jobs (
-			id, state, release_name, version, os, architecture, variant, format,
-			staging_path, publish_metadata_json, created_at, updated_at
+		INSERT INTO jobs (
+			id, kind, state, phase, progress_percent, active_key, staging_path, created_at, updated_at
 		)
 		VALUES (
-			'job_active_two', 'publishing', 'ubuntu-base', '2026.04.30-1',
-			'ubuntu', 'x86_64', 'default', 'qcow2', 'staging/jobs/job_active_two',
-			'{}', '2026-04-30T10:01:00Z', '2026-04-30T10:01:00Z'
+			'job_active_two', 'publication', 'running', 'publishing', 50,
+			'ubuntu-base/2026.04.30-1/ubuntu/x86_64/default/qcow2',
+			'staging/jobs/job_active_two', '2026-04-30T10:01:00Z',
+			'2026-04-30T10:01:00Z'
 		)
 	`)
 
@@ -411,21 +446,8 @@ func TestCatalogSchemaRejectsDuplicateActivePublicationJobs(t *testing.T) {
 func TestCatalogSchemaAllowsSameVersionDifferentArchitectureActivePublicationJobs(t *testing.T) {
 	store := openTestStore(t)
 
-	insertPublicationJob(t, store, "job_active_one", "received")
-
-	_, err := store.db.ExecContext(context.Background(), `
-		INSERT INTO publication_jobs (
-			id, state, release_name, version, os, architecture, variant, format,
-			staging_path, publish_metadata_json, created_at, updated_at
-		)
-		VALUES (
-			'job_active_arm64', 'publishing', 'ubuntu-base', '2026.04.30-1',
-			'ubuntu', 'aarch64', 'default', 'qcow2', 'staging/jobs/job_active_arm64',
-			'{}', '2026-04-30T10:01:00Z', '2026-04-30T10:01:00Z'
-		)
-	`)
-
-	require.NoError(t, err)
+	insertPublicationJob(t, store, "job_active_one", "queued")
+	insertPublicationJobWithArchitecture(t, store, "job_active_arm64", "running", "aarch64")
 }
 
 func TestCatalogSchemaRejectsAppendOnlyTableMutation(t *testing.T) {
@@ -484,9 +506,17 @@ func TestCatalogSchemaRejectsAppendOnlyTableMutation(t *testing.T) {
 			deleteSQL: "DELETE FROM incus_image_materializations WHERE id = 'incus_immutable'",
 		},
 		{
+			name: "publication job details",
+			setup: func(t *testing.T, store *Store) {
+				insertPublicationJob(t, store, "job_immutable_detail", "queued")
+			},
+			updateSQL: "UPDATE publication_jobs SET release_name = 'changed' WHERE job_id = 'job_immutable_detail'",
+			deleteSQL: "DELETE FROM publication_jobs WHERE job_id = 'job_immutable_detail'",
+		},
+		{
 			name: "publication job uploads",
 			setup: func(t *testing.T, store *Store) {
-				insertPublicationJob(t, store, "job_immutable_upload", "received")
+				insertPublicationJob(t, store, "job_immutable_upload", "queued")
 				insertPublicationJobUpload(t, store, "job_immutable_upload")
 			},
 			updateSQL: "UPDATE publication_job_uploads SET size_bytes = 124 WHERE job_id = 'job_immutable_upload'",
@@ -496,7 +526,7 @@ func TestCatalogSchemaRejectsAppendOnlyTableMutation(t *testing.T) {
 			name: "alias movements",
 			setup: func(t *testing.T, store *Store) {
 				insertAliasGuardFixtures(t, store)
-				insertPublicationJob(t, store, "job_alias_movement", "published")
+				insertPublicationJob(t, store, "job_alias_movement", "succeeded")
 				insertAliasMovementFixture(t, store, "move_immutable", "alias_stable", "", "rv_20260430_1")
 			},
 			updateSQL: "UPDATE alias_movements SET moved_at = '2026-04-30T11:00:00Z' WHERE id = 'move_immutable'",
@@ -518,8 +548,22 @@ func TestCatalogSchemaRejectsAppendOnlyTableMutation(t *testing.T) {
 	}
 }
 
+func TestCatalogSchemaRejectsTerminalJobUpdate(t *testing.T) {
+	store := openTestStore(t)
+	insertPublicationJob(t, store, "job_terminal_update", "succeeded")
+
+	_, err := store.db.ExecContext(context.Background(), `
+		UPDATE jobs
+		SET state = 'running', phase = 'publishing', progress_percent = 50
+		WHERE id = 'job_terminal_update'
+	`)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "terminal jobs")
+}
+
 func TestCatalogSchemaRejectsTerminalPublicationJobUploadInsert(t *testing.T) {
-	tests := []string{"published", "failed"}
+	tests := []string{"succeeded", "failed"}
 
 	for _, state := range tests {
 		t.Run(state, func(t *testing.T) {
@@ -674,6 +718,34 @@ func TestCatalogSchemaGuardsAliasMutation(t *testing.T) {
 	})
 }
 
+func TestCatalogSchemaAliasMovementsReferenceGenericJobs(t *testing.T) {
+	store := openTestStore(t)
+	insertAliasGuardFixtures(t, store)
+	insertPublicationJob(t, store, "job_alias_fk", "succeeded")
+
+	_, err := store.db.ExecContext(context.Background(), `
+		INSERT INTO alias_movements (
+			id, alias_id, from_release_version_id, to_release_version_id, job_id, moved_at
+		)
+		VALUES (
+			'move_with_job', 'alias_stable', 'rv_20260430_1', 'rv_20260430_2',
+			'job_alias_fk', '2026-04-30T10:00:00Z'
+		)
+	`)
+	require.NoError(t, err)
+
+	_, err = store.db.ExecContext(context.Background(), `
+		INSERT INTO alias_movements (
+			id, alias_id, from_release_version_id, to_release_version_id, job_id, moved_at
+		)
+		VALUES (
+			'move_missing_job', 'alias_stable', 'rv_20260430_1', 'rv_20260430_2',
+			'missing_job', '2026-04-30T10:00:00Z'
+		)
+	`)
+	require.Error(t, err)
+}
+
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
 
@@ -800,19 +872,59 @@ func insertRelease(t *testing.T, store *Store) {
 	require.NoError(t, err)
 }
 
-func insertPublicationJob(t *testing.T, store *Store, id string, state string) {
+func insertGenericJob(
+	t *testing.T,
+	store *Store,
+	id string,
+	state string,
+	phase string,
+	progress int,
+	activeKey string,
+) {
 	t.Helper()
 
 	_, err := store.db.ExecContext(context.Background(), `
-		INSERT INTO publication_jobs (
-			id, state, release_name, version, os, architecture, variant, format, staging_path,
-			publish_metadata_json, created_at, updated_at
+		INSERT INTO jobs (
+			id, kind, state, phase, progress_percent, active_key, staging_path,
+			failure_message, created_at, updated_at, started_at, finished_at
 		)
 		VALUES (
-			?, ?, 'ubuntu-base', '2026.04.30-1', 'ubuntu', 'x86_64', 'default', 'qcow2', ?,
-			'{}', '2026-04-30T10:00:00Z', '2026-04-30T10:00:00Z'
+			?, 'publication', ?, ?, ?, ?, ?, ?, '2026-04-30T10:00:00Z',
+			'2026-04-30T10:00:00Z', ?, ?
 		)
-	`, id, state, "staging/jobs/"+id)
+	`,
+		id,
+		state,
+		phase,
+		progress,
+		activeKey,
+		"staging/jobs/"+id,
+		nullableString(failureMessageForJobState(state)),
+		nullableString(startedAtForJobState(state)),
+		nullableString(finishedAtForJobState(state)),
+	)
+	require.NoError(t, err)
+}
+
+func insertPublicationJob(t *testing.T, store *Store, id string, state string) {
+	t.Helper()
+
+	insertPublicationJobWithArchitecture(t, store, id, state, "x86_64")
+}
+
+func insertPublicationJobWithArchitecture(t *testing.T, store *Store, id string, state string, architecture string) {
+	t.Helper()
+
+	phase, progress := phaseAndProgressForJobState(state)
+	activeKey := "ubuntu-base/2026.04.30-1/ubuntu/" + architecture + "/default/qcow2"
+	insertGenericJob(t, store, id, state, phase, progress, activeKey)
+
+	_, err := store.db.ExecContext(context.Background(), `
+		INSERT INTO publication_jobs (
+			job_id, release_name, version, os, architecture, variant, format, publish_metadata_json
+		)
+		VALUES (?, 'ubuntu-base', '2026.04.30-1', 'ubuntu', ?, 'default', 'qcow2', '{}')
+	`, id, architecture)
 	require.NoError(t, err)
 }
 
@@ -888,6 +1000,43 @@ func versionForReleaseVersionID(versionID string) string {
 	default:
 		return "2026.04.30-1"
 	}
+}
+
+func phaseAndProgressForJobState(state string) (string, int) {
+	switch state {
+	case "running":
+		return "publishing", 50
+	case "succeeded":
+		return "published", 100
+	case "failed":
+		return "publishing", 50
+	default:
+		return "received", 0
+	}
+}
+
+func failureMessageForJobState(state string) string {
+	if state == "failed" {
+		return "test failure"
+	}
+
+	return ""
+}
+
+func startedAtForJobState(state string) string {
+	if state == "running" || state == "succeeded" || state == "failed" {
+		return "2026-04-30T10:00:00Z"
+	}
+
+	return ""
+}
+
+func finishedAtForJobState(state string) string {
+	if state == "succeeded" || state == "failed" {
+		return "2026-04-30T10:01:00Z"
+	}
+
+	return ""
 }
 
 func nullableString(value string) any {

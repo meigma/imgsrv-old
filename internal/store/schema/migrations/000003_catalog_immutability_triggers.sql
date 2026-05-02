@@ -221,11 +221,59 @@ END;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
-CREATE TRIGGER publication_jobs_no_terminal_update
-BEFORE UPDATE ON publication_jobs
-WHEN OLD.state IN ('published', 'failed')
+CREATE TRIGGER jobs_no_terminal_update
+BEFORE UPDATE ON jobs
+WHEN OLD.state IN ('succeeded', 'failed')
 BEGIN
-    SELECT RAISE(ABORT, 'terminal publication_jobs cannot change');
+    SELECT RAISE(ABORT, 'terminal jobs cannot change');
+END;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE TRIGGER publication_jobs_guard_update
+BEFORE UPDATE ON publication_jobs
+BEGIN
+    SELECT CASE
+        WHEN OLD.job_id IS NOT NEW.job_id
+            OR OLD.release_name IS NOT NEW.release_name
+            OR OLD.version IS NOT NEW.version
+            OR OLD.os IS NOT NEW.os
+            OR OLD.architecture IS NOT NEW.architecture
+            OR OLD.variant IS NOT NEW.variant
+            OR OLD.format IS NOT NEW.format
+            OR OLD.publish_metadata_json IS NOT NEW.publish_metadata_json
+        THEN RAISE(ABORT, 'publication_jobs immutable fields cannot change')
+    END;
+
+    SELECT CASE
+        WHEN EXISTS (
+                SELECT 1
+                FROM jobs
+                WHERE id = OLD.job_id
+                    AND state IN ('succeeded', 'failed')
+            )
+        THEN RAISE(ABORT, 'terminal publication_jobs cannot change')
+    END;
+
+    SELECT CASE
+        WHEN OLD.image_variant_id IS NOT NULL
+            AND OLD.image_variant_id IS NOT NEW.image_variant_id
+        THEN RAISE(ABORT, 'publication_jobs image result cannot change')
+    END;
+
+    SELECT CASE
+        WHEN OLD.image_format_id IS NOT NULL
+            AND OLD.image_format_id IS NOT NEW.image_format_id
+        THEN RAISE(ABORT, 'publication_jobs format result cannot change')
+    END;
+END;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE TRIGGER publication_jobs_no_delete
+BEFORE DELETE ON publication_jobs
+BEGIN
+    SELECT RAISE(ABORT, 'publication_jobs are immutable');
 END;
 -- +goose StatementEnd
 
@@ -251,7 +299,7 @@ BEFORE INSERT ON publication_job_uploads
 WHEN NOT EXISTS (
     SELECT 1
     FROM publication_jobs
-    WHERE id = NEW.job_id
+    WHERE job_id = NEW.job_id
         AND format = NEW.format
 )
 BEGIN
@@ -264,9 +312,9 @@ CREATE TRIGGER publication_job_uploads_no_terminal_insert
 BEFORE INSERT ON publication_job_uploads
 WHEN EXISTS (
     SELECT 1
-    FROM publication_jobs
+    FROM jobs
     WHERE id = NEW.job_id
-        AND state IN ('published', 'failed')
+        AND state IN ('succeeded', 'failed')
 )
 BEGIN
     SELECT RAISE(ABORT, 'cannot add uploads to terminal publication jobs');
@@ -330,7 +378,9 @@ DROP TRIGGER publication_job_uploads_no_terminal_insert;
 DROP TRIGGER publication_job_uploads_match_job_format_insert;
 DROP TRIGGER publication_job_uploads_no_delete;
 DROP TRIGGER publication_job_uploads_no_update;
-DROP TRIGGER publication_jobs_no_terminal_update;
+DROP TRIGGER publication_jobs_no_delete;
+DROP TRIGGER publication_jobs_guard_update;
+DROP TRIGGER jobs_no_terminal_update;
 DROP TRIGGER incus_image_materializations_no_delete;
 DROP TRIGGER incus_image_materializations_guard_update;
 DROP TRIGGER incus_image_materializations_qcow2_insert;

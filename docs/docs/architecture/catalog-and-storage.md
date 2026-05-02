@@ -101,7 +101,8 @@ At minimum, the durable state needs to represent:
 - minimal alias movement history
 - tombstone state for deleted release versions, image variants, formats, and
   materializations
-- job state, progress, and failure details
+- generic job state, progress, failure details, and workflow-specific
+  publication details
 
 The exact schema can evolve during implementation. The architectural requirement
 is that generated read responses and direct-download lookups come from a

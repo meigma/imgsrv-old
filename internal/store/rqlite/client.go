@@ -174,16 +174,16 @@ func (client *client) do(
 	if err := decoder.Decode(&payloadResponse); err != nil {
 		return nil, fmt.Errorf("decode rqlite response: %w", err)
 	}
+	for index, result := range payloadResponse.Results {
+		if result.Error != "" {
+			return nil, statementError{index: index, message: result.Error}
+		}
+	}
 	if len(payloadResponse.Results) != len(statements) {
 		return nil, fmt.Errorf("unexpected rqlite result count %d for %d statements",
 			len(payloadResponse.Results),
 			len(statements),
 		)
-	}
-	for index, result := range payloadResponse.Results {
-		if result.Error != "" {
-			return nil, statementError{index: index, message: result.Error}
-		}
 	}
 
 	return payloadResponse.Results, nil
