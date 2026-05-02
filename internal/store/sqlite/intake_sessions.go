@@ -56,6 +56,18 @@ func (store *Store) CreateUploadSession(
 	return getUploadSession(ctx, store.db, input.ID)
 }
 
+// GetUploadSession returns durable upload-session state.
+func (store *Store) GetUploadSession(
+	ctx context.Context,
+	id intake.UploadSessionID,
+) (intake.UploadSession, error) {
+	if err := id.Validate(); err != nil {
+		return intake.UploadSession{}, err
+	}
+
+	return getUploadSession(ctx, store.db, id)
+}
+
 // MarkUploadSessionFinished marks a backend upload complete.
 func (store *Store) MarkUploadSessionFinished(
 	ctx context.Context,
@@ -242,6 +254,7 @@ func (store *Store) ListReconcilableUploadSessions(
 		SELECT `+uploadSessionColumns+`
 		FROM upload_sessions
 		WHERE state IN ('finished_unclaimed', 'claiming')
+			OR (state = 'uploading' AND backend_kind = 'tus')
 			OR (state = 'uploading' AND expires_at <= ?)
 		ORDER BY created_at, id
 	`, formatTimestamp(now))

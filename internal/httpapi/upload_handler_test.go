@@ -3,130 +3,97 @@ package httpapi
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
-	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"net/textproto"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/catalog"
 	"github.com/meigma/imgsrv/internal/intake"
 	sqlitestore "github.com/meigma/imgsrv/internal/store/sqlite"
 	"github.com/meigma/imgsrv/internal/upload"
 )
 
-func TestCreateImageAcceptsMultipartUpload(t *testing.T) {
-	handler, repo := newUploadHandler(t, upload.Options{})
-	body, contentType := multipartBody(t,
-		uploadMetadataPart(t, validUploadMetadata()),
-		uploadFilePart(t),
-	)
+func TestCreateImageInitializesTusUploadSession(t *testing.T) {
+	handler, repo := newUploadHandler(t)
 	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/api/images", body)
-	request.Header.Set("Content-Type", contentType)
+	request := newJSONUploadRequest(validUploadMetadata())
 
 	handler.ServeHTTP(response, request)
 
 	require.Equal(t, http.StatusAccepted, response.Code)
 	assert.Equal(t, "application/json", response.Header().Get("Content-Type"))
-	assert.Equal(t, "/api/jobs/job_http", response.Header().Get("Location"))
+	assert.Equal(t, "/api/uploads/upl_http", response.Header().Get("Location"))
 
 	var payload createImageResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
-	assert.Equal(t, "job_http", payload.JobID)
-	assert.Equal(t, "/api/jobs/job_http", payload.JobURL)
-	assert.Equal(t, catalog.JobQueued, payload.State)
-	assert.Equal(t, catalog.JobPhaseReceived, payload.Phase)
+	assert.Equal(t, "upl_http", payload.UploadSessionID)
+	assert.Equal(t, intake.UploadSessionUploading, payload.State)
+	assert.Equal(t, "/api/uploads/tus/", payload.TusCreationURL)
+	assert.Equal(t, "imgsrv-session-id dXBsX2h0dHA=", payload.TusUploadMetadata)
+	assert.Equal(t, "upl_http", payload.TusMetadata[intake.UploadMetadataSessionID])
 	assert.Equal(t, catalog.ImageFormatQCOW2, payload.Format)
-	assert.Equal(t, "disk.qcow2", payload.SourceFilename)
-	assert.Equal(t, mustHTTPDigest(t, "qcow2 bytes").String(), payload.SourceSHA256)
-	assert.Equal(t, int64(len("qcow2 bytes")), payload.SizeBytes)
 	assert.Equal(t, "ubuntu-base", payload.Identity.ReleaseName)
-	assert.Equal(t, 1, repo.claimCalls)
-	assert.NotContains(t, response.Body.String(), "source_location")
-	assert.NotContains(t, response.Body.String(), repo.claimInput.Source.Location.Value)
+	assert.Equal(t, repo.createInput.ExpiresAt, payload.ExpiresAt)
+	assert.Equal(t, intake.UploadBackendTus, repo.createInput.BackendRef.Kind)
+	assert.Equal(t, 0, repo.claimCalls)
 }
 
 func TestCreateImageRejectsMalformedRequests(t *testing.T) {
 	tests := []struct {
 		name        string
-		requestBody func(*testing.T) (io.Reader, string)
+		body        io.Reader
+		contentType string
 		wantStatus  int
 		wantType    string
 	}{
 		{
-			name: "unsupported content type",
-			requestBody: func(_ *testing.T) (io.Reader, string) {
-				return bytes.NewBufferString(`{}`), "application/json"
-			},
-			wantStatus: http.StatusBadRequest,
-			wantType:   invalidUploadProblemType,
+			name:        "unsupported content type",
+			body:        bytes.NewBufferString(validUploadMetadata()),
+			contentType: "multipart/form-data",
+			wantStatus:  http.StatusBadRequest,
+			wantType:    invalidUploadProblemType,
 		},
 		{
-			name: "missing metadata",
-			requestBody: func(t *testing.T) (io.Reader, string) {
-				return multipartBody(t, uploadFilePart(t))
-			},
-			wantStatus: http.StatusBadRequest,
-			wantType:   invalidUploadProblemType,
+			name:        "empty body",
+			body:        bytes.NewBufferString(""),
+			contentType: "application/json",
+			wantStatus:  http.StatusBadRequest,
+			wantType:    invalidUploadProblemType,
 		},
 		{
-			name: "missing qcow2",
-			requestBody: func(t *testing.T) (io.Reader, string) {
-				return multipartBody(t, uploadMetadataPart(t, validUploadMetadata()))
-			},
-			wantStatus: http.StatusBadRequest,
-			wantType:   invalidUploadProblemType,
+			name:        "malformed json",
+			body:        bytes.NewBufferString(`{"release_name":`),
+			contentType: "application/json",
+			wantStatus:  http.StatusBadRequest,
+			wantType:    invalidUploadProblemType,
 		},
 		{
-			name: "malformed json",
-			requestBody: func(t *testing.T) (io.Reader, string) {
-				return multipartBody(t,
-					uploadMetadataPart(t, `{"release_name":`),
-					uploadFilePart(t),
-				)
-			},
-			wantStatus: http.StatusBadRequest,
-			wantType:   invalidUploadProblemType,
-		},
-		{
-			name: "extra part",
-			requestBody: func(t *testing.T) (io.Reader, string) {
-				return multipartBody(t,
-					uploadMetadataPart(t, validUploadMetadata()),
-					uploadFilePart(t),
-					uploadFieldPart(t, "extra", "nope"),
-				)
-			},
-			wantStatus: http.StatusBadRequest,
-			wantType:   invalidUploadProblemType,
+			name:        "missing identity",
+			body:        bytes.NewBufferString(`{"release_name":""}`),
+			contentType: "application/json",
+			wantStatus:  http.StatusBadRequest,
+			wantType:    invalidUploadProblemType,
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			handler, _ := newUploadHandler(t, upload.Options{})
-			body, contentType := test.requestBody(t)
-			request := httptest.NewRequest(http.MethodPost, "/api/images", body)
-			request.Header.Set("Content-Type", contentType)
+			handler, _ := newUploadHandler(t)
+			request := httptest.NewRequest(http.MethodPost, "/api/images", test.body)
+			request.Header.Set("Content-Type", test.contentType)
 			response := httptest.NewRecorder()
 
 			handler.ServeHTTP(response, request)
 
 			require.Equal(t, test.wantStatus, response.Code)
-			assertProblem(t, response, test.wantType, test.wantStatus)
+			assertProblem(t, response, test.wantType, test.wantStatus, "/api/images")
 		})
 	}
 }
@@ -134,46 +101,57 @@ func TestCreateImageRejectsMalformedRequests(t *testing.T) {
 func TestCreateImageMapsUploadFailures(t *testing.T) {
 	tests := []struct {
 		name       string
-		options    upload.Options
 		repoErr    error
 		wantStatus int
 		wantType   string
 	}{
 		{
-			name:       "active publication",
-			repoErr:    catalog.ErrActivePublication,
+			name:       "session conflict",
+			repoErr:    intake.ErrConflict,
 			wantStatus: http.StatusConflict,
 			wantType:   activePublicationProblemType,
 		},
 		{
-			name:       "size limit",
-			options:    upload.Options{MaxUploadBytes: 4},
-			wantStatus: http.StatusRequestEntityTooLarge,
-			wantType:   uploadTooLargeProblemType,
+			name:       "repository unavailable",
+			repoErr:    errors.New("database unavailable"),
+			wantStatus: http.StatusInternalServerError,
+			wantType:   uploadInternalErrorProblemType,
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			handler, repo := newUploadHandler(t, test.options)
-			repo.err = test.repoErr
-			body, contentType := multipartBody(t,
-				uploadMetadataPart(t, validUploadMetadata()),
-				uploadFilePart(t),
-			)
-			request := httptest.NewRequest(http.MethodPost, "/api/images", body)
-			request.Header.Set("Content-Type", contentType)
+			handler, repo := newUploadHandler(t)
+			repo.createErr = test.repoErr
 			response := httptest.NewRecorder()
 
-			handler.ServeHTTP(response, request)
+			handler.ServeHTTP(response, newJSONUploadRequest(validUploadMetadata()))
 
 			require.Equal(t, test.wantStatus, response.Code)
-			assertProblem(t, response, test.wantType, test.wantStatus)
+			assertProblem(t, response, test.wantType, test.wantStatus, "/api/images")
 		})
 	}
 }
 
-func TestCreateImagePersistsJobAndSourceArtifactWithSQLiteStore(t *testing.T) {
+func TestGetUploadSessionReturnsStatus(t *testing.T) {
+	handler, repo := newUploadHandler(t)
+	session := testUploadSession("upl_status")
+	repo.sessions[session.ID] = session
+	request := httptest.NewRequest(http.MethodGet, "/api/uploads/upl_status", nil)
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, request)
+
+	require.Equal(t, http.StatusOK, response.Code)
+	var payload uploadSessionResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
+	assert.Equal(t, "upl_status", payload.UploadSessionID)
+	assert.Equal(t, intake.UploadSessionClaimed, payload.State)
+	assert.Equal(t, "job_status", payload.JobID)
+	assert.Equal(t, "/api/jobs/job_status", payload.JobURL)
+}
+
+func TestCreateImagePersistsUploadSessionWithSQLiteStore(t *testing.T) {
 	ctx := context.Background()
 	store, err := sqlitestore.Open(ctx, sqlitestore.Config{DataDir: t.TempDir()})
 	require.NoError(t, err)
@@ -183,11 +161,6 @@ func TestCreateImagePersistsJobAndSourceArtifactWithSQLiteStore(t *testing.T) {
 
 	service, err := upload.NewService(upload.Options{
 		Repository: store,
-		UploadDir:  prepareTestDir(t, filepath.Join(t.TempDir(), "uploads")),
-		WorkingDir: prepareTestDir(t, filepath.Join(t.TempDir(), "working")),
-		NewJobID: func() (catalog.JobID, error) {
-			return "job_functional", nil
-		},
 		NewUploadSessionID: func() (intake.UploadSessionID, error) {
 			return "upl_functional", nil
 		},
@@ -195,47 +168,29 @@ func TestCreateImagePersistsJobAndSourceArtifactWithSQLiteStore(t *testing.T) {
 	})
 	require.NoError(t, err)
 	handler := NewHandler(HandlerOptions{PublicationUploads: service})
-	body, contentType := multipartBody(t,
-		uploadMetadataPart(t, validUploadMetadata()),
-		uploadFilePart(t),
-	)
-	request := httptest.NewRequest(http.MethodPost, "/api/images", body)
-	request.Header.Set("Content-Type", contentType)
 	response := httptest.NewRecorder()
 
-	handler.ServeHTTP(response, request)
+	handler.ServeHTTP(response, newJSONUploadRequest(validUploadMetadata()))
 
 	require.Equal(t, http.StatusAccepted, response.Code)
-	job, err := store.GetPublicationJob(ctx, "job_functional")
+	session, err := store.GetUploadSession(ctx, "upl_functional")
 	require.NoError(t, err)
-	assert.Equal(t, catalog.JobQueued, job.State)
-	assert.Equal(t, catalog.JobPhaseReceived, job.Phase)
+	assert.Equal(t, intake.UploadBackendTus, session.BackendRef.Kind)
+	assert.Equal(t, intake.UploadSessionUploading, session.State)
 	assert.Equal(t, catalog.VariantIdentity{
 		ReleaseName:  "ubuntu-base",
 		Version:      "2026.04.30-1",
 		OS:           "ubuntu",
 		Architecture: "x86_64",
 		Variant:      "default",
-	}, job.Identity)
-	require.Len(t, job.Sources, 1)
-	assert.Equal(t, catalog.ImageFormatQCOW2, job.Sources[0].Format)
-	assert.Equal(t, catalog.SourceLocationLocalPath, job.Sources[0].Location.Kind)
-	assert.True(t, filepath.IsAbs(job.Sources[0].Location.Value))
-	assert.Equal(t, mustHTTPDigest(t, "qcow2 bytes"), job.Sources[0].SourceSHA256)
-	assert.Equal(t, int64(len("qcow2 bytes")), job.Sources[0].SizeBytes)
+	}, session.Intent.Identity)
 }
 
-func newUploadHandler(t *testing.T, options upload.Options) (http.Handler, *fakeUploadRepository) {
+func newUploadHandler(t *testing.T) (http.Handler, *fakeUploadRepository) {
 	t.Helper()
 
-	repo := &fakeUploadRepository{}
-	options.Repository = repo
-	root := t.TempDir()
-	options.UploadDir = prepareTestDir(t, filepath.Join(root, "uploads"))
-	options.WorkingDir = prepareTestDir(t, filepath.Join(root, "working"))
-	options.NewJobID = func() (catalog.JobID, error) {
-		return "job_http", nil
-	}
+	repo := &fakeUploadRepository{sessions: make(map[intake.UploadSessionID]intake.UploadSession)}
+	options := upload.Options{Repository: repo}
 	options.NewUploadSessionID = func() (intake.UploadSessionID, error) {
 		return "upl_http", nil
 	}
@@ -248,9 +203,9 @@ func newUploadHandler(t *testing.T, options upload.Options) (http.Handler, *fake
 
 type fakeUploadRepository struct {
 	createInput intake.CreateUploadSessionInput
-	claimInput  intake.ClaimUploadSessionWithJobAndSourceInput
-	err         error
+	createErr   error
 	claimCalls  int
+	sessions    map[intake.UploadSessionID]intake.UploadSession
 }
 
 func (repo *fakeUploadRepository) CreateUploadSession(
@@ -258,40 +213,53 @@ func (repo *fakeUploadRepository) CreateUploadSession(
 	input intake.CreateUploadSessionInput,
 ) (intake.UploadSession, error) {
 	repo.createInput = input
-
-	return intake.UploadSession{
+	if repo.createErr != nil {
+		return intake.UploadSession{}, repo.createErr
+	}
+	session := intake.UploadSession{
 		ID:         input.ID,
 		BackendRef: input.BackendRef,
 		State:      intake.UploadSessionUploading,
 		Intent:     input.Intent,
 		ExpiresAt:  input.ExpiresAt,
-	}, nil
+	}
+	repo.sessions[session.ID] = session
+
+	return session, nil
+}
+
+func (repo *fakeUploadRepository) GetUploadSession(
+	_ context.Context,
+	id intake.UploadSessionID,
+) (intake.UploadSession, error) {
+	session, ok := repo.sessions[id]
+	if !ok {
+		return intake.UploadSession{}, intake.ErrNotFound
+	}
+
+	return session, nil
 }
 
 func (repo *fakeUploadRepository) MarkUploadSessionFinished(
 	_ context.Context,
 	input intake.MarkUploadSessionFinishedInput,
 ) (intake.UploadSession, error) {
-	return intake.UploadSession{
-		ID:         input.ID,
-		BackendRef: repo.createInput.BackendRef,
-		State:      intake.UploadSessionFinishedUnclaimed,
-		Intent:     repo.createInput.Intent,
-		ExpiresAt:  repo.createInput.ExpiresAt,
-	}, nil
+	session := repo.sessions[input.ID]
+	session.State = intake.UploadSessionFinishedUnclaimed
+	repo.sessions[input.ID] = session
+
+	return session, nil
 }
 
 func (repo *fakeUploadRepository) BeginUploadSessionClaim(
 	_ context.Context,
 	input intake.BeginUploadSessionClaimInput,
 ) (intake.UploadSession, error) {
-	return intake.UploadSession{
-		ID:         input.ID,
-		BackendRef: repo.createInput.BackendRef,
-		State:      intake.UploadSessionClaiming,
-		Intent:     repo.createInput.Intent,
-		ExpiresAt:  repo.createInput.ExpiresAt,
-	}, nil
+	session := repo.sessions[input.ID]
+	session.State = intake.UploadSessionClaiming
+	repo.sessions[input.ID] = session
+
+	return session, nil
 }
 
 func (repo *fakeUploadRepository) ClaimUploadSessionWithJobAndSource(
@@ -299,40 +267,19 @@ func (repo *fakeUploadRepository) ClaimUploadSessionWithJobAndSource(
 	input intake.ClaimUploadSessionWithJobAndSourceInput,
 ) (catalog.PublicationJob, error) {
 	repo.claimCalls++
-	repo.claimInput = input
-	if repo.err != nil {
-		return catalog.PublicationJob{}, repo.err
-	}
 
-	return catalog.PublicationJob{
-		Job: catalog.Job{
-			ID:              input.Job.ID,
-			Kind:            catalog.JobKindPublication,
-			State:           catalog.JobQueued,
-			Phase:           catalog.JobPhaseReceived,
-			ProgressPercent: 0,
-			ActiveKey:       input.Job.ActiveKey(),
-			CreatedAt:       input.Job.CreatedAt,
-			UpdatedAt:       input.Job.CreatedAt,
-		},
-		Identity:            input.Job.Identity,
-		Format:              input.Job.Format,
-		PublishMetadataJSON: input.Job.PublishMetadataJSON,
-		Sources:             []catalog.AcceptedSourceArtifact{input.Source},
-	}, nil
+	return catalog.PublicationJob{Job: catalog.Job{ID: input.Job.ID}}, nil
 }
 
 func (repo *fakeUploadRepository) AbandonUploadSession(
 	_ context.Context,
 	input intake.AbandonUploadSessionInput,
 ) (intake.UploadSession, error) {
-	return intake.UploadSession{
-		ID:         input.ID,
-		BackendRef: repo.createInput.BackendRef,
-		State:      intake.UploadSessionAbandoned,
-		Intent:     repo.createInput.Intent,
-		ExpiresAt:  repo.createInput.ExpiresAt,
-	}, nil
+	session := repo.sessions[input.ID]
+	session.State = intake.UploadSessionAbandoned
+	repo.sessions[input.ID] = session
+
+	return session, nil
 }
 
 func (repo *fakeUploadRepository) ListReconcilableUploadSessions(
@@ -342,64 +289,20 @@ func (repo *fakeUploadRepository) ListReconcilableUploadSessions(
 	return nil, nil
 }
 
-func prepareTestDir(t *testing.T, dir string) string {
-	t.Helper()
+func newJSONUploadRequest(body string) *http.Request {
+	request := httptest.NewRequest(http.MethodPost, "/api/images", bytes.NewBufferString(body))
+	request.Header.Set("Content-Type", "application/json")
 
-	require.NoError(t, os.MkdirAll(dir, 0o700))
-
-	return dir
+	return request
 }
 
-type uploadMultipartPart func(*testing.T, *multipart.Writer)
-
-func multipartBody(t *testing.T, parts ...uploadMultipartPart) (*bytes.Buffer, string) {
-	t.Helper()
-
-	body := new(bytes.Buffer)
-	writer := multipart.NewWriter(body)
-	for _, part := range parts {
-		part(t, writer)
-	}
-	require.NoError(t, writer.Close())
-
-	return body, writer.FormDataContentType()
-}
-
-func uploadMetadataPart(t *testing.T, value string) uploadMultipartPart {
-	t.Helper()
-
-	return uploadFieldPart(t, "metadata", value)
-}
-
-func uploadFieldPart(_ *testing.T, name string, value string) uploadMultipartPart {
-	return func(t *testing.T, writer *multipart.Writer) {
-		t.Helper()
-
-		part, err := writer.CreateFormField(name)
-		require.NoError(t, err)
-		_, err = io.WriteString(part, value)
-		require.NoError(t, err)
-	}
-}
-
-func uploadFilePart(_ *testing.T) uploadMultipartPart {
-	return func(t *testing.T, writer *multipart.Writer) {
-		t.Helper()
-
-		header := make(textproto.MIMEHeader)
-		header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{
-			"name":     "qcow2",
-			"filename": "disk.qcow2",
-		}))
-		header.Set("Content-Type", "application/octet-stream")
-		part, err := writer.CreatePart(header)
-		require.NoError(t, err)
-		_, err = io.WriteString(part, "qcow2 bytes")
-		require.NoError(t, err)
-	}
-}
-
-func assertProblem(t *testing.T, response *httptest.ResponseRecorder, problemType string, status int) {
+func assertProblem(
+	t *testing.T,
+	response *httptest.ResponseRecorder,
+	problemType string,
+	status int,
+	instance string,
+) {
 	t.Helper()
 
 	assert.Equal(t, problemMediaType, response.Header().Get("Content-Type"))
@@ -407,25 +310,39 @@ func assertProblem(t *testing.T, response *httptest.ResponseRecorder, problemTyp
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &problem))
 	assert.Equal(t, problemType, problem.Type)
 	assert.Equal(t, status, problem.Status)
-	assert.Equal(t, "/api/images", problem.Instance)
+	assert.Equal(t, instance, problem.Instance)
 }
 
 func validUploadMetadata() string {
 	return `{"release_name":"ubuntu-base","version":"2026.04.30-1","os":"ubuntu","architecture":"x86_64","variant":"default"}`
 }
 
-func fixedHTTPNow() time.Time {
-	return time.Date(2026, 5, 1, 21, 0, 0, 0, time.UTC)
+func testUploadSession(id intake.UploadSessionID) intake.UploadSession {
+	return intake.UploadSession{
+		ID: id,
+		BackendRef: intake.UploadBackendRef{
+			Kind: intake.UploadBackendTus,
+			ID:   string(id),
+		},
+		State: intake.UploadSessionClaimed,
+		Intent: intake.PublicationIntent{
+			Identity: catalog.VariantIdentity{
+				ReleaseName:  "ubuntu-base",
+				Version:      "2026.04.30-1",
+				OS:           "ubuntu",
+				Architecture: "x86_64",
+				Variant:      "default",
+			},
+			Format:              catalog.ImageFormatQCOW2,
+			PublishMetadataJSON: validUploadMetadata(),
+		},
+		ExpiresAt: fixedHTTPNow().Add(24 * time.Hour),
+		JobID:     "job_status",
+	}
 }
 
-func mustHTTPDigest(t *testing.T, content string) cas.Digest {
-	t.Helper()
-
-	sum := sha256.Sum256([]byte(content))
-	digest, err := cas.ParseSHA256Digest(hex.EncodeToString(sum[:]))
-	require.NoError(t, err)
-
-	return digest
+func fixedHTTPNow() time.Time {
+	return time.Date(2026, 5, 1, 21, 0, 0, 0, time.UTC)
 }
 
 var _ upload.Repository = (*fakeUploadRepository)(nil)

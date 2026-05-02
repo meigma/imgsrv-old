@@ -64,14 +64,17 @@ S3-compatible storage is not documented as supported until a driver and
 integration tests are added. Explicit `file://` blob URLs use Go CDK `fileblob`
 behavior and are not the hardened default local adapter.
 
-`POST /api/images` currently implements durable intake only. It accepts
-`multipart/form-data` with a `metadata` JSON part and a `qcow2` file part,
-writes the file through the local upload-session path, claims it into job-owned
-working storage, records a queued publication job plus accepted source
-artifact, and returns `202 Accepted`. It does not authenticate requests yet, run
-a worker, promote bytes into CAS, or publish catalog-visible image records. Use
-`--max-upload-bytes` or `IMGSRV_MAX_UPLOAD_BYTES` to enforce an optional qcow2
-upload size cap; the default `0` leaves the app-level cap disabled.
+`POST /api/images` currently initializes durable resumable upload intake. It
+accepts JSON publication metadata, records an `uploading` upload session, and
+returns the session ID plus the tus creation URL and required tus metadata
+header value. Clients then upload qcow2 bytes through `/api/uploads/tus/`.
+When tusd reports completion, imgsrv claims the local tus file into job-owned
+working storage, records a queued publication job plus accepted source artifact,
+and exposes the job URL through `GET /api/uploads/{upload_session_id}`. It does
+not authenticate requests yet, run a worker, promote bytes into CAS, or publish
+catalog-visible image records. Use `--max-upload-bytes` or
+`IMGSRV_MAX_UPLOAD_BYTES` to enforce an optional qcow2 upload size cap; the
+default `0` leaves the app-level cap disabled.
 
 SQLite is the default catalog store. Experimental rqlite catalog storage can be
 selected with `--catalog-store rqlite --rqlite-url http://127.0.0.1:4001`; rqlite

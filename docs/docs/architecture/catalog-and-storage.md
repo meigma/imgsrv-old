@@ -139,7 +139,6 @@ sources, and immutable blobs on one data volume:
     imgsvr.db
 
   uploads/
-    multipart/
     tus/
 
   working/

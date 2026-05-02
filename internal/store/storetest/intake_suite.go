@@ -31,6 +31,16 @@ type IntakeHarness struct {
 func RunIntakeRepositorySuite(t *testing.T, harness IntakeHarness) {
 	t.Helper()
 
+	t.Run("get upload session returns durable intent", func(t *testing.T) {
+		repo := harness.NewRepository(t)
+		session := createUploadSession(t, repo, "upl_get", "2026.04.30-get")
+
+		found, err := repo.GetUploadSession(context.Background(), session.ID)
+
+		require.NoError(t, err)
+		assert.Equal(t, session, found)
+	})
+
 	t.Run("claim creates publication job and accepted source artifact atomically", func(t *testing.T) {
 		repo := harness.NewRepository(t)
 		ctx := context.Background()
@@ -122,35 +132,58 @@ func RunIntakeRepositorySuite(t *testing.T, harness IntakeHarness) {
 		require.ErrorIs(t, err, intake.ErrConflict)
 	})
 
-	t.Run("list reconcilable sessions includes finished claiming and expired uploads", func(t *testing.T) {
-		repo := harness.NewRepository(t)
-		ctx := context.Background()
-		now := testTime().Add(10 * time.Minute)
-		expired := createUploadSessionWithExpiry(t, repo, "upl_expired", "2026.04.30-expired", now.Add(-time.Minute))
-		unexpired := createUploadSessionWithExpiry(t, repo, "upl_unexpired", "2026.04.30-unexpired", now.Add(time.Hour))
-		finished := createUploadSession(t, repo, "upl_finished", "2026.04.30-finished")
-		claiming := createClaimingUploadSession(t, repo, "upl_claiming", "2026.04.30-claiming")
-		abandoned := createUploadSession(t, repo, "upl_reconcile_abandoned", "2026.04.30-reconcile-abandoned")
-		_, err := repo.MarkUploadSessionFinished(ctx, intake.MarkUploadSessionFinishedInput{
-			ID:         finished.ID,
-			FinishedAt: testTime().Add(time.Minute),
-		})
-		require.NoError(t, err)
-		_, err = repo.AbandonUploadSession(ctx, intake.AbandonUploadSessionInput{
-			ID:          abandoned.ID,
-			AbandonedAt: testTime().Add(time.Minute),
-		})
-		require.NoError(t, err)
-		_ = unexpired
+	t.Run(
+		"list reconcilable sessions includes finished claiming tus uploading and expired uploads",
+		func(t *testing.T) {
+			repo := harness.NewRepository(t)
+			ctx := context.Background()
+			now := testTime().Add(10 * time.Minute)
+			expired := createUploadSessionWithExpiry(
+				t,
+				repo,
+				"upl_expired",
+				"2026.04.30-expired",
+				now.Add(-time.Minute),
+			)
+			tusUploading := createUploadSessionWithBackendAndExpiry(
+				t,
+				repo,
+				"upl_tus_uploading",
+				"2026.04.30-tus-uploading",
+				intake.UploadBackendTus,
+				now.Add(time.Hour),
+			)
+			unexpired := createUploadSessionWithExpiry(
+				t,
+				repo,
+				"upl_unexpired",
+				"2026.04.30-unexpired",
+				now.Add(time.Hour),
+			)
+			finished := createUploadSession(t, repo, "upl_finished", "2026.04.30-finished")
+			claiming := createClaimingUploadSession(t, repo, "upl_claiming", "2026.04.30-claiming")
+			abandoned := createUploadSession(t, repo, "upl_reconcile_abandoned", "2026.04.30-reconcile-abandoned")
+			_, err := repo.MarkUploadSessionFinished(ctx, intake.MarkUploadSessionFinishedInput{
+				ID:         finished.ID,
+				FinishedAt: testTime().Add(time.Minute),
+			})
+			require.NoError(t, err)
+			_, err = repo.AbandonUploadSession(ctx, intake.AbandonUploadSessionInput{
+				ID:          abandoned.ID,
+				AbandonedAt: testTime().Add(time.Minute),
+			})
+			require.NoError(t, err)
+			_ = unexpired
 
-		sessions, err := repo.ListReconcilableUploadSessions(ctx, now)
+			sessions, err := repo.ListReconcilableUploadSessions(ctx, now)
 
-		require.NoError(t, err)
-		assert.ElementsMatch(t,
-			[]intake.UploadSessionID{expired.ID, finished.ID, claiming.ID},
-			uploadSessionIDs(sessions),
-		)
-	})
+			require.NoError(t, err)
+			assert.ElementsMatch(t,
+				[]intake.UploadSessionID{expired.ID, tusUploading.ID, finished.ID, claiming.ID},
+				uploadSessionIDs(sessions),
+			)
+		},
+	)
 }
 
 func createClaimingUploadSession(
@@ -197,10 +230,23 @@ func createUploadSessionWithExpiry(
 ) intake.UploadSession {
 	t.Helper()
 
+	return createUploadSessionWithBackendAndExpiry(t, repo, id, version, intake.UploadBackendMultipart, expiresAt)
+}
+
+func createUploadSessionWithBackendAndExpiry(
+	t *testing.T,
+	repo intake.Repository,
+	id intake.UploadSessionID,
+	version string,
+	backendKind intake.UploadBackendKind,
+	expiresAt time.Time,
+) intake.UploadSession {
+	t.Helper()
+
 	session, err := repo.CreateUploadSession(context.Background(), intake.CreateUploadSessionInput{
 		ID: id,
 		BackendRef: intake.UploadBackendRef{
-			Kind: intake.UploadBackendMultipart,
+			Kind: backendKind,
 			ID:   string(id),
 		},
 		Intent: intake.PublicationIntent{

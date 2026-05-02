@@ -119,7 +119,7 @@ func TestStartCommandRejectsNegativeMaxUploadBytesBeforeStartingServer(t *testin
 	err := rootCommand.ExecuteContext(context.Background())
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "configure upload intake")
+	assert.Contains(t, err.Error(), "configure tus upload intake")
 	assert.Contains(t, err.Error(), "max upload bytes must be non-negative")
 	assert.NotContains(t, err.Error(), "start api server")
 }

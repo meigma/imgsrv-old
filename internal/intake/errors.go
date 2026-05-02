@@ -14,4 +14,7 @@ var (
 
 	// ErrUnsupportedBackend reports an upload backend kind with no adapter.
 	ErrUnsupportedBackend = errors.New("intake: unsupported backend")
+
+	// ErrUploadIncomplete reports backend state that is not ready to claim.
+	ErrUploadIncomplete = errors.New("intake: upload incomplete")
 )

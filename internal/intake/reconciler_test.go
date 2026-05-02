@@ -89,6 +89,77 @@ func TestReconcilerRetriesAfterBackendOrClaimFailure(t *testing.T) {
 	}
 }
 
+func TestReconcilerClaimsExpiredCompletedTusUploadBeforeAbandoning(t *testing.T) {
+	repo := newFakeRepository(testExpiredTusUploadingSession("upl_tus_expired"))
+	backend := &fakeBackend{}
+	claimer := &fakeClaimer{}
+	reconciler, err := NewReconciler(ReconcilerOptions{
+		Repository: repo,
+		Claimer:    claimer,
+		Backends: map[UploadBackendKind]UploadBackend{
+			UploadBackendMultipart: &fakeBackend{},
+			UploadBackendTus:       backend,
+		},
+		NewJobID: sequentialJobIDs(),
+	})
+	require.NoError(t, err)
+
+	result, err := reconciler.RunOnce(context.Background(), testTime())
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.Retried)
+	assert.Equal(t, 1, result.Claimed)
+	assert.Equal(t, 0, result.Abandoned)
+	assert.Equal(t, UploadSessionClaimed, repo.sessions["upl_tus_expired"].State)
+	assert.Equal(t, 2, backend.calls)
+	assert.Equal(t, 1, claimer.calls)
+}
+
+func TestReconcilerAbandonsExpiredIncompleteTusUpload(t *testing.T) {
+	repo := newFakeRepository(testExpiredTusUploadingSession("upl_tus_incomplete"))
+	backend := &fakeBackend{err: ErrUploadIncomplete}
+	reconciler, err := NewReconciler(ReconcilerOptions{
+		Repository: repo,
+		Claimer:    &fakeClaimer{},
+		Backends: map[UploadBackendKind]UploadBackend{
+			UploadBackendMultipart: &fakeBackend{},
+			UploadBackendTus:       backend,
+		},
+		NewJobID: sequentialJobIDs(),
+	})
+	require.NoError(t, err)
+
+	result, err := reconciler.RunOnce(context.Background(), testTime())
+
+	require.NoError(t, err)
+	assert.Equal(t, 0, result.Retried)
+	assert.Equal(t, 0, result.Claimed)
+	assert.Equal(t, 1, result.Abandoned)
+	assert.Equal(t, UploadSessionAbandoned, repo.sessions["upl_tus_incomplete"].State)
+	assert.Equal(t, 1, backend.calls)
+}
+
+func TestReconcilerCleansBackendAfterClaim(t *testing.T) {
+	repo := newFakeRepository(testFinishedSession("upl_cleanup"))
+	backend := &fakeBackend{}
+	reconciler, err := NewReconciler(ReconcilerOptions{
+		Repository: repo,
+		Claimer:    &fakeClaimer{},
+		Backends: map[UploadBackendKind]UploadBackend{
+			UploadBackendMultipart: backend,
+			UploadBackendTus:       &fakeBackend{},
+		},
+		NewJobID: sequentialJobIDs(),
+	})
+	require.NoError(t, err)
+
+	result, err := reconciler.RunOnce(context.Background(), testTime())
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.Claimed)
+	assert.Equal(t, 1, backend.cleanupCalls)
+}
+
 type fakeRepository struct {
 	sessions map[UploadSessionID]UploadSession
 	claims   []ClaimUploadSessionWithJobAndSourceInput
@@ -115,6 +186,15 @@ func (repo *fakeRepository) CreateUploadSession(
 		ExpiresAt:  input.ExpiresAt,
 	}
 	repo.sessions[session.ID] = session
+
+	return session, nil
+}
+
+func (repo *fakeRepository) GetUploadSession(_ context.Context, id UploadSessionID) (UploadSession, error) {
+	session, ok := repo.sessions[id]
+	if !ok {
+		return UploadSession{}, ErrNotFound
+	}
 
 	return session, nil
 }
@@ -171,7 +251,9 @@ func (repo *fakeRepository) ListReconcilableUploadSessions(
 ) ([]UploadSession, error) {
 	var sessions []UploadSession
 	for _, session := range repo.sessions {
-		if session.State.Reconcilable() || (session.State == UploadSessionUploading && !session.ExpiresAt.After(now)) {
+		if session.State.Reconcilable() ||
+			(session.State == UploadSessionUploading && session.BackendRef.Kind == UploadBackendTus) ||
+			(session.State == UploadSessionUploading && !session.ExpiresAt.After(now)) {
 			sessions = append(sessions, session)
 		}
 	}
@@ -180,8 +262,10 @@ func (repo *fakeRepository) ListReconcilableUploadSessions(
 }
 
 type fakeBackend struct {
-	err   error
-	calls int
+	err          error
+	cleanupErr   error
+	calls        int
+	cleanupCalls int
 }
 
 func (backend *fakeBackend) CompletedUpload(_ context.Context, ref UploadBackendRef) (CompletedUpload, error) {
@@ -197,6 +281,12 @@ func (backend *fakeBackend) CompletedUpload(_ context.Context, ref UploadBackend
 		SourceFilename: "disk.qcow2",
 		SizeBytes:      10,
 	}, nil
+}
+
+func (backend *fakeBackend) CleanupUpload(_ context.Context, _ UploadBackendRef) error {
+	backend.cleanupCalls++
+
+	return backend.cleanupErr
 }
 
 type fakeClaimer struct {
@@ -243,6 +333,16 @@ func testExpiredUploadingSession(id UploadSessionID) UploadSession {
 	session.ID = id
 	session.BackendRef = testBackendRef(id)
 	session.ExpiresAt = testTime().Add(-time.Minute)
+
+	return session
+}
+
+func testExpiredTusUploadingSession(id UploadSessionID) UploadSession {
+	session := testExpiredUploadingSession(id)
+	session.BackendRef = UploadBackendRef{
+		Kind: UploadBackendTus,
+		ID:   string(id),
+	}
 
 	return session
 }

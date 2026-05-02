@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"time"
@@ -19,6 +21,7 @@ import (
 	rqlitestore "github.com/meigma/imgsrv/internal/store/rqlite"
 	sqlitestore "github.com/meigma/imgsrv/internal/store/sqlite"
 	"github.com/meigma/imgsrv/internal/telemetry"
+	"github.com/meigma/imgsrv/internal/tusupload"
 	"github.com/meigma/imgsrv/internal/upload"
 )
 
@@ -38,74 +41,7 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 		Short: "Start the imgsrv server",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			logger, err := newLogger(config, cmd.ErrOrStderr())
-			if err != nil {
-				return err
-			}
-
-			layout := datadir.New(config.GetString("data-dir"))
-			store, err := openCatalogStore(cmd.Context(), config, layout.Root())
-			if err != nil {
-				return fmt.Errorf("open catalog store: %w", err)
-			}
-
-			casStore, err := cas.Open(cmd.Context(), configuredCAS(config, layout))
-			if err != nil {
-				return closeStoresAfter(fmt.Errorf("open cas: %w", err), store, nil)
-			}
-			if prepareErr := prepareProcessingDirs(layout); prepareErr != nil {
-				return closeStoresAfter(prepareErr, store, casStore)
-			}
-
-			uploadService, err := upload.NewService(upload.Options{
-				Repository:     store,
-				UploadDir:      layout.UploadDir(),
-				WorkingDir:     layout.WorkingDir(),
-				MaxUploadBytes: config.GetInt64("max-upload-bytes"),
-			})
-			if err != nil {
-				return closeStoresAfter(fmt.Errorf("configure upload intake: %w", err), store, casStore)
-			}
-
-			telemetryProviders, err := telemetry.New(cmd.Context(), telemetry.Config{
-				ServiceName:    "imgsrv",
-				ServiceVersion: version,
-				MetricsPath:    config.GetString("metrics-path"),
-			})
-			if err != nil {
-				return closeStoresAfter(err, store, casStore)
-			}
-
-			server := &http.Server{
-				Addr: config.GetString("listen"),
-				Handler: httpapi.NewHandler(httpapi.HandlerOptions{
-					Logger:             logger,
-					Telemetry:          telemetryProviders,
-					ServeCAS:           config.GetBool("serve-cas"),
-					CASStore:           casStore,
-					PublicationUploads: uploadService,
-				}),
-				ReadHeaderTimeout: defaultReadHeaderTimeout,
-			}
-
-			servers := []serverSpec{
-				{
-					name:   "api",
-					server: server,
-				},
-			}
-			if metricsListen := config.GetString("metrics-listen"); metricsListen != "" {
-				servers = append(servers, serverSpec{
-					name: "metrics",
-					server: &http.Server{
-						Addr:              metricsListen,
-						Handler:           telemetryProviders.MetricsHandler,
-						ReadHeaderTimeout: defaultReadHeaderTimeout,
-					},
-				})
-			}
-
-			return closeStoresAfter(runHTTPServers(cmd.Context(), telemetryProviders, servers), store, casStore)
+			return runStartCommand(cmd.Context(), cmd.ErrOrStderr(), config, version)
 		},
 	}
 	command.Flags().String("listen", defaultListenAddress, "address for the HTTP server to listen on")
@@ -122,6 +58,104 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 	command.Flags().String("metrics-path", defaultMetricsPath, "path for Prometheus metrics")
 
 	return command
+}
+
+func runStartCommand(ctx context.Context, stderr io.Writer, config *viper.Viper, version string) error {
+	logger, err := newLogger(config, stderr)
+	if err != nil {
+		return err
+	}
+
+	layout := datadir.New(config.GetString("data-dir"))
+	store, err := openCatalogStore(ctx, config, layout.Root())
+	if err != nil {
+		return fmt.Errorf("open catalog store: %w", err)
+	}
+
+	casStore, err := cas.Open(ctx, configuredCAS(config, layout))
+	if err != nil {
+		return closeStoresAfter(fmt.Errorf("open cas: %w", err), store, nil)
+	}
+	if prepareErr := prepareProcessingDirs(layout); prepareErr != nil {
+		return closeStoresAfter(prepareErr, store, casStore)
+	}
+
+	uploadService, err := upload.NewService(upload.Options{
+		Repository: store,
+	})
+	if err != nil {
+		return closeStoresAfter(fmt.Errorf("configure upload intake: %w", err), store, casStore)
+	}
+	tusUploadService, err := tusupload.NewService(tusupload.Options{
+		Repository:     store,
+		UploadDir:      layout.UploadDir(),
+		WorkingDir:     layout.WorkingDir(),
+		MaxUploadBytes: config.GetInt64("max-upload-bytes"),
+		Logger:         logger,
+	})
+	if err != nil {
+		return closeStoresAfter(fmt.Errorf("configure tus upload intake: %w", err), store, casStore)
+	}
+
+	telemetryProviders, err := telemetry.New(ctx, telemetry.Config{
+		ServiceName:    "imgsrv",
+		ServiceVersion: version,
+		MetricsPath:    config.GetString("metrics-path"),
+	})
+	if err != nil {
+		return closeStoresAfter(err, store, casStore)
+	}
+
+	servers := startCommandServers(config, logger, telemetryProviders, casStore, uploadService, tusUploadService)
+	tusUploadService.Start(context.Background())
+	runErr := runHTTPServers(ctx, telemetryProviders, servers)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
+	defer cancel()
+	if shutdownErr := tusUploadService.Shutdown(shutdownCtx); shutdownErr != nil {
+		runErr = errors.Join(runErr, fmt.Errorf("shutdown tus upload service: %w", shutdownErr))
+	}
+
+	return closeStoresAfter(runErr, store, casStore)
+}
+
+func startCommandServers(
+	config *viper.Viper,
+	logger *slog.Logger,
+	telemetryProviders *telemetry.Telemetry,
+	casStore cas.Store,
+	uploadService *upload.Service,
+	tusUploadService *tusupload.Service,
+) []serverSpec {
+	servers := []serverSpec{
+		{
+			name: "api",
+			server: &http.Server{
+				Addr: config.GetString("listen"),
+				Handler: httpapi.NewHandler(httpapi.HandlerOptions{
+					Logger:             logger,
+					Telemetry:          telemetryProviders,
+					ServeCAS:           config.GetBool("serve-cas"),
+					CASStore:           casStore,
+					PublicationUploads: uploadService,
+					TusUploads:         tusUploadService.Handler(),
+					TusUploadPath:      tusupload.BasePath,
+				}),
+				ReadHeaderTimeout: defaultReadHeaderTimeout,
+			},
+		},
+	}
+	if metricsListen := config.GetString("metrics-listen"); metricsListen != "" {
+		servers = append(servers, serverSpec{
+			name: "metrics",
+			server: &http.Server{
+				Addr:              metricsListen,
+				Handler:           telemetryProviders.MetricsHandler,
+				ReadHeaderTimeout: defaultReadHeaderTimeout,
+			},
+		})
+	}
+
+	return servers
 }
 
 func prepareProcessingDirs(layout datadir.Layout) error {
