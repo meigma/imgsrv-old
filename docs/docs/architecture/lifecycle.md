@@ -85,7 +85,7 @@ Recovery uses the same source-of-truth boundaries as normal publication:
 - upload sessions record mutable transport state and expiration
 - accepted source artifacts carry the typed source locations needed for resume
 - CAS files are immutable
-- catalog visibility comes from committed SQLite records
+- catalog visibility comes from committed catalog-store records
 - direct downloads include only active formats
 - simplestreams output includes only active Incus materializations
 

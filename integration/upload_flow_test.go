@@ -16,7 +16,24 @@ import (
 )
 
 func TestUploadFlowClaimsSourceArtifact(t *testing.T) {
-	env := newEnvironment(t)
+	tests := []struct {
+		name string
+		env  func(*testing.T) *environment
+	}{
+		{name: "sqlite", env: func(t *testing.T) *environment { return newEnvironment(t) }},
+		{name: "postgres", env: newPostgresEnvironment},
+	}
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			runUploadFlowClaimsSourceArtifact(t, test.env(t))
+		})
+	}
+}
+
+func runUploadFlowClaimsSourceArtifact(t *testing.T, env *environment) {
+	t.Helper()
+
 	client := env.client()
 	sourceBytes := []byte("qcow2 integration test bytes")
 	createInput := validCreateImageRequest()

@@ -19,6 +19,8 @@ import (
 	dockercontainer "github.com/docker/docker/api/types/container"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
+	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+	tcnetwork "github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
@@ -27,39 +29,57 @@ const (
 	containerListenPort = "8080/tcp"
 )
 
+type catalogStoreKind string
+
+const (
+	catalogStoreSQLite   catalogStoreKind = "sqlite"
+	catalogStorePostgres catalogStoreKind = "postgres"
+)
+
 type environment struct {
-	BaseURL string
-	DataDir string
+	BaseURL          string
+	DataDir          string
+	CatalogStore     catalogStoreKind
+	PostgresURL      string
+	appContainerArgs []string
+	appCustomizers   []testcontainers.ContainerCustomizer
 
 	container testcontainers.Container
 }
 
-func newEnvironment(t *testing.T) *environment {
+type environmentOption func(*environment)
+
+func newEnvironment(t *testing.T, options ...environmentOption) *environment {
 	t.Helper()
 
 	ctx := context.Background()
 	binaryPath := buildImgSrvBinary(t)
 	env := &environment{
-		DataDir: t.TempDir(),
+		DataDir:      t.TempDir(),
+		CatalogStore: catalogStoreSQLite,
+	}
+	for _, option := range options {
+		option(env)
 	}
 	env.reset(t)
 
-	container, err := testcontainers.Run(
-		ctx,
-		"alpine:3.21",
+	cmd := []string{
+		"start",
+		"--listen",
+		"0.0.0.0:8080",
+		"--data-dir",
+		containerDataDir,
+		"--metrics-listen=",
+		"--log-format",
+		"json",
+		"--verbosity",
+		"debug",
+	}
+	cmd = append(cmd, env.appContainerArgs...)
+
+	containerOptions := []testcontainers.ContainerCustomizer{
 		testcontainers.WithEntrypoint("/usr/local/bin/imgsrv"),
-		testcontainers.WithCmd(
-			"start",
-			"--listen",
-			"0.0.0.0:8080",
-			"--data-dir",
-			containerDataDir,
-			"--metrics-listen=",
-			"--log-format",
-			"json",
-			"--verbosity",
-			"debug",
-		),
+		testcontainers.WithCmd(cmd...),
 		testcontainers.WithExposedPorts(containerListenPort),
 		testcontainers.WithFiles(testcontainers.ContainerFile{
 			HostFilePath:      binaryPath,
@@ -81,9 +101,12 @@ func newEnvironment(t *testing.T) *environment {
 				WithStatusCodeMatcher(func(status int) bool {
 					return status == http.StatusNotImplemented
 				}).
-				WithStartupTimeout(30*time.Second),
+				WithStartupTimeout(30 * time.Second),
 		),
-	)
+	}
+	containerOptions = append(containerOptions, env.appCustomizers...)
+
+	container, err := testcontainers.Run(ctx, "alpine:3.21", containerOptions...)
 	testcontainers.CleanupContainer(t, container)
 	require.NoError(t, err)
 
@@ -102,6 +125,58 @@ func newEnvironment(t *testing.T) *environment {
 	env.BaseURL = fmt.Sprintf("http://%s:%s", host, port.Port())
 
 	return env
+}
+
+func newPostgresEnvironment(t *testing.T) *environment {
+	t.Helper()
+
+	const (
+		postgresAlias    = "postgres"
+		postgresDatabase = "imgsrv"
+		postgresUser     = "imgsrv"
+		postgresPassword = "imgsrv"
+	)
+
+	ctx := context.Background()
+	network, err := tcnetwork.New(ctx)
+	require.NoError(t, err)
+	testcontainers.CleanupNetwork(t, network)
+
+	container, err := tcpostgres.Run(
+		ctx,
+		"postgres:16-alpine",
+		tcpostgres.WithDatabase(postgresDatabase),
+		tcpostgres.WithUsername(postgresUser),
+		tcpostgres.WithPassword(postgresPassword),
+		tcpostgres.BasicWaitStrategies(),
+		tcnetwork.WithNetwork([]string{postgresAlias}, network),
+	)
+	testcontainers.CleanupContainer(t, container)
+	require.NoError(t, err)
+
+	hostURL, err := container.ConnectionString(ctx, "sslmode=disable")
+	require.NoError(t, err)
+	appURL := fmt.Sprintf(
+		"postgres://%s:%s@%s:5432/%s?sslmode=disable",
+		postgresUser,
+		postgresPassword,
+		postgresAlias,
+		postgresDatabase,
+	)
+
+	return newEnvironment(t, func(env *environment) {
+		env.CatalogStore = catalogStorePostgres
+		env.PostgresURL = hostURL
+		env.appContainerArgs = []string{
+			"--catalog-store",
+			"postgres",
+			"--postgres-url",
+			appURL,
+		}
+		env.appCustomizers = []testcontainers.ContainerCustomizer{
+			tcnetwork.WithNetwork(nil, network),
+		}
+	})
 }
 
 func (env *environment) reset(t *testing.T) {

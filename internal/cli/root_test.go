@@ -155,12 +155,12 @@ func TestStartCommandReadsDataDirFromEnvironment(t *testing.T) {
 
 func TestStartCommandRejectsUnknownCatalogStore(t *testing.T) {
 	rootCommand := NewRootCommand(RootOptions{})
-	rootCommand.SetArgs([]string{"start", "--catalog-store", "postgres", "--listen", "127.0.0.1:-1"})
+	rootCommand.SetArgs([]string{"start", "--catalog-store", "mysql", "--listen", "127.0.0.1:-1"})
 
 	err := rootCommand.ExecuteContext(context.Background())
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `unsupported catalog store "postgres"`)
+	assert.Contains(t, err.Error(), `unsupported catalog store "mysql"`)
 	assert.NotContains(t, err.Error(), "start api server")
 }
 
@@ -172,5 +172,30 @@ func TestStartCommandRequiresRqliteURL(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rqlite url is required")
+	assert.NotContains(t, err.Error(), "start api server")
+}
+
+func TestStartCommandRequiresPostgresURL(t *testing.T) {
+	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand.SetArgs([]string{"start", "--catalog-store", "postgres", "--listen", "127.0.0.1:-1"})
+
+	err := rootCommand.ExecuteContext(context.Background())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "postgres url is required")
+	assert.NotContains(t, err.Error(), "start api server")
+}
+
+func TestStartCommandReadsPostgresURLFromEnvironment(t *testing.T) {
+	t.Setenv("IMGSRV_POSTGRES_URL", "://invalid")
+
+	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand.SetArgs([]string{"start", "--catalog-store", "postgres", "--listen", "127.0.0.1:-1"})
+
+	err := rootCommand.ExecuteContext(context.Background())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "open catalog store")
+	assert.NotContains(t, err.Error(), "postgres url is required")
 	assert.NotContains(t, err.Error(), "start api server")
 }
