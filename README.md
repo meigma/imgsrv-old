@@ -76,9 +76,12 @@ catalog-visible image records. Use `--max-upload-bytes` or
 `IMGSRV_MAX_UPLOAD_BYTES` to enforce an optional qcow2 upload size cap; the
 default `0` leaves the app-level cap disabled.
 
-SQLite is the default catalog store. Experimental rqlite catalog storage can be
-selected with `--catalog-store rqlite --rqlite-url http://127.0.0.1:4001`; rqlite
-nodes must be started with foreign keys enabled.
+SQLite remains the default catalog store for now. PostgreSQL is available as the
+target durable catalog provider with
+`--catalog-store postgres --postgres-url postgres://...`; `IMGSRV_POSTGRES_URL`
+can also provide the connection URL. Experimental rqlite catalog storage remains
+available with `--catalog-store rqlite --rqlite-url http://127.0.0.1:4001`;
+rqlite nodes must be started with foreign keys enabled.
 
 The current service can serve sharded immutable CAS blob paths:
 

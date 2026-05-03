@@ -115,7 +115,7 @@ release version.
 
 Publication runs asynchronously after upload as the first durable job kind. V1
 keeps the worker in the same Go binary as the API server, with one active
-publication by default and durable job state in SQLite.
+publication by default and durable job state in the selected catalog store.
 
 Expected job states are:
 
@@ -152,7 +152,8 @@ The publication flow is:
 8. Create or find the release and release version, insert or reuse the concrete
    image variant and format, insert the optional Incus materialization, apply
    release-version aliases, store the publication result IDs, and mark the
-   generic job `succeeded` with phase `published` in one SQLite transaction.
+   generic job `succeeded` with phase `published` in one catalog-store
+   transaction.
 
 Only committed catalog records may appear in generated read responses. If any
 step fails, the previous published catalog remains intact and the job is marked

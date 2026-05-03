@@ -18,6 +18,7 @@ import (
 	"github.com/meigma/imgsrv/internal/datadir"
 	"github.com/meigma/imgsrv/internal/httpapi"
 	"github.com/meigma/imgsrv/internal/intake"
+	postgresstore "github.com/meigma/imgsrv/internal/store/postgres"
 	rqlitestore "github.com/meigma/imgsrv/internal/store/rqlite"
 	sqlitestore "github.com/meigma/imgsrv/internal/store/sqlite"
 	"github.com/meigma/imgsrv/internal/telemetry"
@@ -45,7 +46,7 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 		},
 	}
 	command.Flags().String("listen", defaultListenAddress, "address for the HTTP server to listen on")
-	command.Flags().String("catalog-store", defaultCatalogStore, "catalog store backend: sqlite or rqlite")
+	command.Flags().String("catalog-store", defaultCatalogStore, "catalog store backend: sqlite, postgres, or rqlite")
 	command.Flags().
 		String("data-dir", sqlitestore.DefaultDataDir, "directory for service state, upload scratch, working files, and CAS data")
 	command.Flags().String("cas-blob-url", "", "Go CDK blob URL for immutable CAS storage")
@@ -53,6 +54,7 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 	command.Flags().String("rqlite-url", "", "base URL for the rqlite catalog store")
 	command.Flags().String("rqlite-username", "", "basic auth username for the rqlite catalog store")
 	command.Flags().String("rqlite-password", "", "basic auth password for the rqlite catalog store")
+	command.Flags().String("postgres-url", "", "PostgreSQL connection URL for the catalog store")
 	command.Flags().Bool("serve-cas", defaultServeCAS, "serve immutable CAS blobs from the HTTP server")
 	command.Flags().String("metrics-listen", defaultMetricsListen, "address for the metrics HTTP server to listen on")
 	command.Flags().String("metrics-path", defaultMetricsPath, "path for Prometheus metrics")
@@ -193,6 +195,10 @@ func openCatalogStore(ctx context.Context, config *viper.Viper, dataDir string) 
 			URL:      config.GetString("rqlite-url"),
 			Username: config.GetString("rqlite-username"),
 			Password: config.GetString("rqlite-password"),
+		})
+	case "postgres":
+		return postgresstore.Open(ctx, postgresstore.Config{
+			URL: config.GetString("postgres-url"),
 		})
 	default:
 		return nil, fmt.Errorf("unsupported catalog store %q", backend)
