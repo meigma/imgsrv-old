@@ -54,14 +54,12 @@ publisher/client
     | POST /api/images
     v
 imgsrv
+    |-- read/write --> PostgreSQL catalog
     |
-    | read/write
-    v
-data volume
-    |
-    +-- state/imgsrv.db
-    +-- staging/jobs/...
-    +-- cas/sha256/...
+    +-- read/write --> data volume
+                       |
+                       +-- staging/jobs/...
+                       +-- cas/sha256/...
 
 reverse proxy
     |
@@ -81,8 +79,8 @@ range requests, access logs, and routing.
 - Do not replace Incus' image model.
 - Do not expose caller-selected filesystem paths.
 - Do not support multi-tenant policy in v1.
-- Do not introduce a distributed queue or external database before the
-  single-process design proves it needs one.
+- Do not introduce a distributed queue before the single-process design proves
+  it needs one.
 
 ## Upload Input
 
@@ -362,22 +360,23 @@ Recommended v1 worker model:
 - same Go binary
 - in-process worker goroutine
 - one active publication by default
-- durable job table in SQLite
+- durable job table in PostgreSQL
 - staged files on the same data volume
 - startup recovery that resumes or fails stale `received`/`processing` jobs
 
-Only introduce a separate worker service, Redis, NATS, or an external database
-after the single-process model shows real limits.
+Only introduce a separate worker service, Redis, NATS, or additional queueing
+infrastructure after the single-process model shows real limits.
 
 ## Storage Layout
 
-Use a layout that separates service state, staging, and immutable blobs.
+Use a layout that separates durable catalog state from local staging and
+immutable blobs.
 
 ```text
-/data/imgsrv/
-  state/
-    imgsrv.db
+PostgreSQL
+  catalog and job state
 
+/data/imgsrv/
   staging/
     jobs/<job_id>/
 
@@ -389,8 +388,8 @@ Use a layout that separates service state, staging, and immutable blobs.
         bbb...
 ```
 
-CAS files are immutable. Dynamic endpoints are generated from SQLite records
-and point at CAS content.
+CAS files are immutable. Dynamic endpoints are generated from committed catalog
+records and point at CAS content.
 
 All staging and CAS paths should live on the same mounted filesystem so the
 service can use rename-based promotion where possible.
@@ -405,7 +404,7 @@ The worker should:
 2. Write uploaded files under a staging path.
 3. Compute artifact digests and the Incus image fingerprint.
 4. Store finalized blobs in CAS.
-5. Create or update image/job records in one SQLite transaction.
+5. Create or update image/job records in one PostgreSQL transaction.
 6. Mark the image `published`.
 
 If any step fails, keep the previous published catalog intact and mark the job
@@ -449,14 +448,15 @@ Build the smallest vertical slice before adding policy or cleanup features.
 
 1. Accept one split VM image upload: publish metadata, `incus.tar.xz`, and
    `disk.qcow2`.
-2. Persist the upload and create a SQLite job record.
+2. Persist the upload and create a PostgreSQL job record.
 3. Run one in-process worker that:
    - validates required metadata
    - computes metadata and disk digests
    - computes the combined Incus fingerprint
    - stores blobs in CAS
-   - publishes the image record in SQLite
-4. Generate `index.json` and `images.json` dynamically from SQLite.
+   - publishes the image record in PostgreSQL
+4. Generate `index.json` and `images.json` dynamically from the PostgreSQL
+   catalog.
 5. Put a reverse proxy in front of CAS paths.
 6. Validate with:
    - `incus remote add ... --protocol=simplestreams`

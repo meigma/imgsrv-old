@@ -17,7 +17,6 @@ import (
 
 	"github.com/meigma/imgsrv/internal/catalog"
 	"github.com/meigma/imgsrv/internal/intake"
-	sqlitestore "github.com/meigma/imgsrv/internal/store/sqlite"
 	"github.com/meigma/imgsrv/internal/tusupload"
 	"github.com/meigma/imgsrv/internal/upload"
 )
@@ -27,14 +26,10 @@ func TestLocalTusUploadFlowCreatesQueuedPublicationJob(t *testing.T) {
 	t.Cleanup(cancel)
 
 	root := t.TempDir()
-	store, err := sqlitestore.Open(ctx, sqlitestore.Config{DataDir: filepath.Join(root, "state")})
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, store.Close())
-	})
+	repo := &fakeUploadRepository{sessions: make(map[intake.UploadSessionID]intake.UploadSession)}
 
 	uploadService, err := upload.NewService(upload.Options{
-		Repository: store,
+		Repository: repo,
 		NewUploadSessionID: func() (intake.UploadSessionID, error) {
 			return "upl_flow", nil
 		},
@@ -42,7 +37,7 @@ func TestLocalTusUploadFlowCreatesQueuedPublicationJob(t *testing.T) {
 	})
 	require.NoError(t, err)
 	tusService, err := tusupload.NewService(tusupload.Options{
-		Repository: store,
+		Repository: repo,
 		UploadDir:  prepareFlowDir(t, filepath.Join(root, "uploads")),
 		WorkingDir: prepareFlowDir(t, filepath.Join(root, "working")),
 		NewJobID: func() (catalog.JobID, error) {
@@ -90,21 +85,19 @@ func TestLocalTusUploadFlowCreatesQueuedPublicationJob(t *testing.T) {
 
 	require.Equal(t, http.StatusNoContent, tusPatchResponse.Code)
 	require.Eventually(t, func() bool {
-		job, getErr := store.GetPublicationJob(ctx, "job_flow")
-		if getErr != nil {
-			return false
-		}
+		repo.mu.Lock()
+		defer repo.mu.Unlock()
 
-		return job.State == catalog.JobQueued && len(job.Sources) == 1
+		return repo.claimCalls == 1
 	}, time.Second, 10*time.Millisecond)
 
-	job, err := store.GetPublicationJob(ctx, "job_flow")
-	require.NoError(t, err)
-	assert.Equal(t, catalog.JobPhaseReceived, job.Phase)
-	require.Len(t, job.Sources, 1)
-	assert.Equal(t, "disk.qcow2", job.Sources[0].SourceFilename)
-	assert.Equal(t, int64(len("qcow2 data")), job.Sources[0].SizeBytes)
-	assert.True(t, filepath.IsAbs(job.Sources[0].Location.Value))
+	repo.mu.Lock()
+	claim := repo.claimInput
+	repo.mu.Unlock()
+	assert.Equal(t, catalog.JobID("job_flow"), claim.Job.ID)
+	assert.Equal(t, "disk.qcow2", claim.Source.SourceFilename)
+	assert.Equal(t, int64(len("qcow2 data")), claim.Source.SizeBytes)
+	assert.True(t, filepath.IsAbs(claim.Source.Location.Value))
 }
 
 func prepareFlowDir(t *testing.T, dir string) string {

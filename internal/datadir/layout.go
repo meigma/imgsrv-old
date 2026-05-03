@@ -5,8 +5,6 @@ import "path/filepath"
 const (
 	// DefaultDir is the local development data directory used when none is configured.
 	DefaultDir = ".imgsrv"
-
-	databaseFileName = "imgsrv.db"
 )
 
 // Layout resolves service-owned paths under a configured data directory.
@@ -26,16 +24,6 @@ func New(root string) Layout {
 // Root returns the configured data directory.
 func (layout Layout) Root() string {
 	return layout.root
-}
-
-// StateDir returns the directory for durable service state.
-func (layout Layout) StateDir() string {
-	return filepath.Join(layout.root, "state")
-}
-
-// DatabasePath returns the SQLite database path.
-func (layout Layout) DatabasePath() string {
-	return filepath.Join(layout.StateDir(), databaseFileName)
 }
 
 // UploadDir returns the upload-backend-owned local scratch directory.

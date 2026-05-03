@@ -18,7 +18,6 @@ import (
 	"github.com/meigma/imgsrv/internal/datadir"
 	"github.com/meigma/imgsrv/internal/intake"
 	postgresstore "github.com/meigma/imgsrv/internal/store/postgres"
-	sqlitestore "github.com/meigma/imgsrv/internal/store/sqlite"
 )
 
 type inspector struct {
@@ -45,14 +44,7 @@ func newInspector(t *testing.T, env *environment) *inspector {
 }
 
 func openInspectorStore(env *environment) (inspectedStore, error) {
-	switch env.CatalogStore {
-	case catalogStoreSQLite:
-		return sqlitestore.Open(context.Background(), sqlitestore.Config{DataDir: env.DataDir})
-	case catalogStorePostgres:
-		return postgresstore.Open(context.Background(), postgresstore.Config{URL: env.PostgresURL})
-	default:
-		return nil, errors.New("unsupported catalog store " + string(env.CatalogStore))
-	}
+	return postgresstore.Open(context.Background(), postgresstore.Config{URL: env.PostgresURL})
 }
 
 func (inspector *inspector) close(t *testing.T) {

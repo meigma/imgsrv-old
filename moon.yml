@@ -42,6 +42,8 @@ tasks:
 
   lint:
     command: 'bash -lc "if find . -name ''*.go'' -not -path ''./vendor/*'' -print -quit | grep -q .; then go tool golangci-lint run --config .golangci.yml ./...; else echo ''no Go files to lint''; fi"'
+    deps:
+      - 'root:format'
     toolchains: 'system'
     inputs:
       - '@group(go-sources)'

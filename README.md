@@ -8,7 +8,7 @@ direct download APIs, and optionally expose metadata that Incus can consume as a
 remote image source.
 
 Status: early implementation. The service entrypoint, HTTP API scaffold,
-durable upload intake, SQLite schema, pluggable CAS storage, and direct CAS
+durable upload intake, PostgreSQL catalog store, pluggable CAS storage, and direct CAS
 blob serving exist; publication worker logic has not landed yet. The current
 product direction is captured in the [architecture docs](docs/docs/architecture/index.md).
 
@@ -49,16 +49,19 @@ moon run root:test-integration
 Run the scaffolded API locally:
 
 ```sh
-go run ./cmd/imgsrv start
+IMGSRV_POSTGRES_URL=postgres://user:pass@localhost:5432/imgsrv?sslmode=disable \
+  go run ./cmd/imgsrv start
 ```
 
-The server stores local development state under `.imgsrv/` by default. Startup
-creates `.imgsrv/state/imgsrv.db` after applying embedded database migrations
-and prepares local upload scratch, working, and CAS directories. By default,
-CAS uses imgsrv's local filesystem adapter under that directory so local
-promotion remains durable and direct serving can return files through the
-kernel fast path. Use `--data-dir` or `IMGSRV_DATA_DIR` to place service state,
-local upload scratch, working files, and default CAS data elsewhere. Use
+PostgreSQL is the required catalog store. Provide the connection URL with
+`--postgres-url` or `IMGSRV_POSTGRES_URL`; startup applies embedded database
+migrations before binding the HTTP server.
+
+The server stores local upload scratch, working files, and default CAS data
+under `.imgsrv/` by default. CAS uses imgsrv's local filesystem adapter under
+that directory so local promotion remains durable and direct serving can return
+files through the kernel fast path. Use `--data-dir` or `IMGSRV_DATA_DIR` to
+place local upload scratch, working files, and default CAS data elsewhere. Use
 `--cas-blob-url` or `IMGSRV_CAS_BLOB_URL` to opt into a Go CDK blob bucket.
 S3-compatible storage is not documented as supported until a driver and
 integration tests are added. Explicit `file://` blob URLs use Go CDK `fileblob`
@@ -75,13 +78,6 @@ not authenticate requests yet, run a worker, promote bytes into CAS, or publish
 catalog-visible image records. Use `--max-upload-bytes` or
 `IMGSRV_MAX_UPLOAD_BYTES` to enforce an optional qcow2 upload size cap; the
 default `0` leaves the app-level cap disabled.
-
-SQLite remains the default catalog store for now. PostgreSQL is available as the
-target durable catalog provider with
-`--catalog-store postgres --postgres-url postgres://...`; `IMGSRV_POSTGRES_URL`
-can also provide the connection URL. Experimental rqlite catalog storage remains
-available with `--catalog-store rqlite --rqlite-url http://127.0.0.1:4001`;
-rqlite nodes must be started with foreign keys enabled.
 
 The current service can serve sharded immutable CAS blob paths:
 

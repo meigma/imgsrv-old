@@ -18,7 +18,8 @@ selected formats into Incus/simple-streams metadata.
 
 ## System Shape
 
-The default v1 architecture is one Go service and one data volume:
+The default v1 architecture is one Go service, PostgreSQL catalog state, and
+one data volume for local byte storage:
 
 ```text
 publisher/client
@@ -26,15 +27,13 @@ publisher/client
     | POST /api/images
     v
 imgsvr
+    |-- read/write --> PostgreSQL catalog
     |
-    | read/write
-    v
-data volume
-    |
-    +-- state/imgsvr.db
-    +-- uploads/tus/...
-    +-- working/jobs/...
-    +-- cas/sha256/...
+    +-- read/write --> data volume
+                       |
+                       +-- uploads/tus/...
+                       +-- working/jobs/...
+                       +-- cas/sha256/...
 
 download client
     |
@@ -104,8 +103,8 @@ the Incus projection.
 
 The initial deployment keeps reads network-private rather than adding
 per-request read authentication. Write APIs are authenticated. Separate worker
-processes, external queues, external databases, automated retention, and broader
-image-format support are future evolution points, not v1 requirements.
+processes, external queues, automated retention, and broader image-format
+support are future evolution points, not v1 requirements.
 
 ## Document Map
 

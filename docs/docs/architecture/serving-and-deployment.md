@@ -5,11 +5,11 @@ description: The runtime split between imgsvr, edge infrastructure, HTTPS, routi
 
 # Serving And Deployment Architecture
 
-The default v1 deployment unit is a single Go service and one data volume.
-`imgsvr` serves the write API, direct-download API, generated simplestreams
-metadata, and artifact bytes. CAS storage is exposed through an internal store
-contract and defaults to imgsrv's local filesystem adapter under the data
-volume.
+The default v1 deployment unit is a single Go service, PostgreSQL catalog
+state, and one data volume for local byte storage. `imgsvr` serves the write
+API, direct-download API, generated simplestreams metadata, and artifact bytes.
+CAS storage is exposed through an internal store contract and defaults to
+imgsrv's local filesystem adapter under the data volume.
 
 An edge proxy may terminate TLS and route traffic, but it does not serve CAS
 files as an equivalent product path. Artifact visibility and delivery policy
@@ -21,15 +21,13 @@ publisher/client
     | POST /api/images
     v
 imgsvr
+    |-- read/write --> PostgreSQL catalog
     |
-    | read/write
-    v
-data volume
-    |
-    +-- state/imgsvr.db
-    +-- uploads/tus/...
-    +-- working/jobs/...
-    +-- cas/sha256/...
+    +-- read/write --> data volume
+                       |
+                       +-- uploads/tus/...
+                       +-- working/jobs/...
+                       +-- cas/sha256/...
 
 edge proxy
     |
@@ -156,9 +154,8 @@ certificate management mechanism is deployment-specific.
 
 ## Scaling Boundary
 
-V1 should not introduce a distributed queue, external database, separate
-CAS-serving tier, or separate worker service before the single-process design
-proves it needs one.
+V1 should not introduce a distributed queue, separate CAS-serving tier, or
+separate worker service before the single-process design proves it needs one.
 
 The initial serving architecture leaves room to move worker execution or storage
 behind stronger infrastructure later, and object-store deployments may use

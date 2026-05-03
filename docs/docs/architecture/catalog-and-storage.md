@@ -84,10 +84,7 @@ aliases onto each active concrete image variant.
 
 ## Catalog State
 
-The catalog store persists durable catalog and job state. SQLite remains the
-default local provider for now. PostgreSQL is available as the target durable
-catalog provider, and experimental rqlite support follows the same repository
-contract.
+The catalog store persists durable catalog and job state in PostgreSQL.
 The store contains enough information to answer write-side API requests, resolve
 direct-download lookups, generate simplestreams metadata, and recover incomplete
 publication jobs after restart.
