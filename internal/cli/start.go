@@ -19,8 +19,6 @@ import (
 	"github.com/meigma/imgsrv/internal/httpapi"
 	"github.com/meigma/imgsrv/internal/intake"
 	postgresstore "github.com/meigma/imgsrv/internal/store/postgres"
-	rqlitestore "github.com/meigma/imgsrv/internal/store/rqlite"
-	sqlitestore "github.com/meigma/imgsrv/internal/store/sqlite"
 	"github.com/meigma/imgsrv/internal/telemetry"
 	"github.com/meigma/imgsrv/internal/tusupload"
 	"github.com/meigma/imgsrv/internal/upload"
@@ -31,29 +29,26 @@ const (
 	defaultMetricsListen     = "127.0.0.1:9464"
 	defaultMetricsPath       = "/metrics"
 	defaultReadHeaderTimeout = 5 * time.Second
-	defaultCatalogStore      = "sqlite"
 	defaultServeCAS          = true
 	defaultShutdownTimeout   = 10 * time.Second
 )
 
-func newStartCommand(config *viper.Viper, version string) *cobra.Command {
+type openCatalogStoreFunc func(context.Context, *viper.Viper) (catalogStore, error)
+
+func newStartCommand(config *viper.Viper, version string, openStore openCatalogStoreFunc) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "start",
 		Short: "Start the imgsrv server",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runStartCommand(cmd.Context(), cmd.ErrOrStderr(), config, version)
+			return runStartCommand(cmd.Context(), cmd.ErrOrStderr(), config, version, openStore)
 		},
 	}
 	command.Flags().String("listen", defaultListenAddress, "address for the HTTP server to listen on")
-	command.Flags().String("catalog-store", defaultCatalogStore, "catalog store backend: sqlite, postgres, or rqlite")
 	command.Flags().
-		String("data-dir", sqlitestore.DefaultDataDir, "directory for service state, upload scratch, working files, and CAS data")
+		String("data-dir", datadir.DefaultDir, "directory for local upload scratch, working files, and default CAS data")
 	command.Flags().String("cas-blob-url", "", "Go CDK blob URL for immutable CAS storage")
 	command.Flags().Int64("max-upload-bytes", 0, "maximum qcow2 upload size in bytes; 0 disables the app-level cap")
-	command.Flags().String("rqlite-url", "", "base URL for the rqlite catalog store")
-	command.Flags().String("rqlite-username", "", "basic auth username for the rqlite catalog store")
-	command.Flags().String("rqlite-password", "", "basic auth password for the rqlite catalog store")
 	command.Flags().String("postgres-url", "", "PostgreSQL connection URL for the catalog store")
 	command.Flags().Bool("serve-cas", defaultServeCAS, "serve immutable CAS blobs from the HTTP server")
 	command.Flags().String("metrics-listen", defaultMetricsListen, "address for the metrics HTTP server to listen on")
@@ -62,14 +57,20 @@ func newStartCommand(config *viper.Viper, version string) *cobra.Command {
 	return command
 }
 
-func runStartCommand(ctx context.Context, stderr io.Writer, config *viper.Viper, version string) error {
+func runStartCommand(
+	ctx context.Context,
+	stderr io.Writer,
+	config *viper.Viper,
+	version string,
+	openStore openCatalogStoreFunc,
+) error {
 	logger, err := newLogger(config, stderr)
 	if err != nil {
 		return err
 	}
 
 	layout := datadir.New(config.GetString("data-dir"))
-	store, err := openCatalogStore(ctx, config, layout.Root())
+	store, err := openStore(ctx, config)
 	if err != nil {
 		return fmt.Errorf("open catalog store: %w", err)
 	}
@@ -184,25 +185,10 @@ type catalogStore interface {
 	Close() error
 }
 
-func openCatalogStore(ctx context.Context, config *viper.Viper, dataDir string) (catalogStore, error) {
-	switch backend := config.GetString("catalog-store"); backend {
-	case "sqlite":
-		return sqlitestore.Open(ctx, sqlitestore.Config{
-			DataDir: dataDir,
-		})
-	case "rqlite":
-		return rqlitestore.Open(ctx, rqlitestore.Config{
-			URL:      config.GetString("rqlite-url"),
-			Username: config.GetString("rqlite-username"),
-			Password: config.GetString("rqlite-password"),
-		})
-	case "postgres":
-		return postgresstore.Open(ctx, postgresstore.Config{
-			URL: config.GetString("postgres-url"),
-		})
-	default:
-		return nil, fmt.Errorf("unsupported catalog store %q", backend)
-	}
+func openCatalogStore(ctx context.Context, config *viper.Viper) (catalogStore, error) {
+	return postgresstore.Open(ctx, postgresstore.Config{
+		URL: config.GetString("postgres-url"),
+	})
 }
 
 type serverSpec struct {

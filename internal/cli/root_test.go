@@ -6,9 +6,15 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/meigma/imgsrv/internal/catalog"
+	"github.com/meigma/imgsrv/internal/intake"
 )
 
 func TestVersionCommandPrintsConfiguredVersion(t *testing.T) {
@@ -39,7 +45,7 @@ func TestVersionCommandDefaultsToDev(t *testing.T) {
 }
 
 func TestStartCommandRejectsInvalidListenAddress(t *testing.T) {
-	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand := newRootCommandWithFakeCatalogStore()
 	rootCommand.SetArgs([]string{"start", "--data-dir", t.TempDir(), "--listen", "127.0.0.1:-1"})
 
 	err := rootCommand.ExecuteContext(context.Background())
@@ -70,7 +76,7 @@ func TestStartCommandReadsVerbosityFromEnvironment(t *testing.T) {
 }
 
 func TestStartCommandRejectsInvalidMetricsPathFlag(t *testing.T) {
-	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand := newRootCommandWithFakeCatalogStore()
 	rootCommand.SetArgs([]string{"start", "--data-dir", t.TempDir(), "--metrics-path", "metrics"})
 
 	err := rootCommand.ExecuteContext(context.Background())
@@ -83,13 +89,13 @@ func TestStartCommandRejectsInvalidDataDirBeforeStartingServer(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "not-a-directory")
 	require.NoError(t, os.WriteFile(dataDir, []byte("not a directory"), 0o600))
 
-	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand := newRootCommandWithFakeCatalogStore()
 	rootCommand.SetArgs([]string{"start", "--data-dir", dataDir, "--listen", "127.0.0.1:-1"})
 
 	err := rootCommand.ExecuteContext(context.Background())
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "open catalog store")
+	assert.Contains(t, err.Error(), "open cas")
 	assert.NotContains(t, err.Error(), "start api server")
 }
 
@@ -97,7 +103,7 @@ func TestStartCommandRejectsInvalidCASDirBeforeStartingServer(t *testing.T) {
 	dataDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "cas"), []byte("not a directory"), 0o600))
 
-	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand := newRootCommandWithFakeCatalogStore()
 	rootCommand.SetArgs([]string{"start", "--data-dir", dataDir, "--listen", "127.0.0.1:-1"})
 
 	err := rootCommand.ExecuteContext(context.Background())
@@ -108,7 +114,7 @@ func TestStartCommandRejectsInvalidCASDirBeforeStartingServer(t *testing.T) {
 }
 
 func TestStartCommandRejectsNegativeMaxUploadBytesBeforeStartingServer(t *testing.T) {
-	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand := newRootCommandWithFakeCatalogStore()
 	rootCommand.SetArgs([]string{
 		"start",
 		"--data-dir", t.TempDir(),
@@ -127,7 +133,7 @@ func TestStartCommandRejectsNegativeMaxUploadBytesBeforeStartingServer(t *testin
 func TestStartCommandReadsCASBlobURLFromEnvironment(t *testing.T) {
 	t.Setenv("IMGSRV_CAS_BLOB_URL", "unknown://bucket")
 
-	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand := newRootCommandWithFakeCatalogStore()
 	rootCommand.SetArgs([]string{"start", "--data-dir", t.TempDir(), "--listen", "127.0.0.1:-1"})
 
 	err := rootCommand.ExecuteContext(context.Background())
@@ -143,41 +149,19 @@ func TestStartCommandReadsDataDirFromEnvironment(t *testing.T) {
 	require.NoError(t, os.WriteFile(dataDir, []byte("not a directory"), 0o600))
 	t.Setenv("IMGSRV_DATA_DIR", dataDir)
 
-	rootCommand := NewRootCommand(RootOptions{})
+	rootCommand := newRootCommandWithFakeCatalogStore()
 	rootCommand.SetArgs([]string{"start", "--listen", "127.0.0.1:-1"})
 
 	err := rootCommand.ExecuteContext(context.Background())
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "open catalog store")
-	assert.NotContains(t, err.Error(), "start api server")
-}
-
-func TestStartCommandRejectsUnknownCatalogStore(t *testing.T) {
-	rootCommand := NewRootCommand(RootOptions{})
-	rootCommand.SetArgs([]string{"start", "--catalog-store", "mysql", "--listen", "127.0.0.1:-1"})
-
-	err := rootCommand.ExecuteContext(context.Background())
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), `unsupported catalog store "mysql"`)
-	assert.NotContains(t, err.Error(), "start api server")
-}
-
-func TestStartCommandRequiresRqliteURL(t *testing.T) {
-	rootCommand := NewRootCommand(RootOptions{})
-	rootCommand.SetArgs([]string{"start", "--catalog-store", "rqlite", "--listen", "127.0.0.1:-1"})
-
-	err := rootCommand.ExecuteContext(context.Background())
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "rqlite url is required")
+	assert.Contains(t, err.Error(), "open cas")
 	assert.NotContains(t, err.Error(), "start api server")
 }
 
 func TestStartCommandRequiresPostgresURL(t *testing.T) {
 	rootCommand := NewRootCommand(RootOptions{})
-	rootCommand.SetArgs([]string{"start", "--catalog-store", "postgres", "--listen", "127.0.0.1:-1"})
+	rootCommand.SetArgs([]string{"start", "--listen", "127.0.0.1:-1"})
 
 	err := rootCommand.ExecuteContext(context.Background())
 
@@ -190,7 +174,7 @@ func TestStartCommandReadsPostgresURLFromEnvironment(t *testing.T) {
 	t.Setenv("IMGSRV_POSTGRES_URL", "://invalid")
 
 	rootCommand := NewRootCommand(RootOptions{})
-	rootCommand.SetArgs([]string{"start", "--catalog-store", "postgres", "--listen", "127.0.0.1:-1"})
+	rootCommand.SetArgs([]string{"start", "--listen", "127.0.0.1:-1"})
 
 	err := rootCommand.ExecuteContext(context.Background())
 
@@ -198,4 +182,36 @@ func TestStartCommandReadsPostgresURLFromEnvironment(t *testing.T) {
 	assert.Contains(t, err.Error(), "open catalog store")
 	assert.NotContains(t, err.Error(), "postgres url is required")
 	assert.NotContains(t, err.Error(), "start api server")
+}
+
+func newRootCommandWithFakeCatalogStore() *cobra.Command {
+	return NewRootCommand(RootOptions{
+		openCatalogStore: func(context.Context, *viper.Viper) (catalogStore, error) {
+			return fakeStartCatalogStore{}, nil
+		},
+	})
+}
+
+type fakeStartCatalogStore struct {
+	fakeStartCatalogRepository
+	fakeStartIntakeRepository
+}
+
+func (fakeStartCatalogStore) Close() error {
+	return nil
+}
+
+func (fakeStartCatalogStore) ListReconcilableUploadSessions(
+	context.Context,
+	time.Time,
+) ([]intake.UploadSession, error) {
+	return nil, nil
+}
+
+type fakeStartCatalogRepository interface {
+	catalog.Repository
+}
+
+type fakeStartIntakeRepository interface {
+	intake.Repository
 }

@@ -19,6 +19,8 @@ type RootOptions struct {
 
 	// Stderr receives command diagnostics. Nil uses Cobra's default stderr.
 	Stderr io.Writer
+
+	openCatalogStore openCatalogStoreFunc
 }
 
 // NewRootCommand constructs the imgsrv command tree.
@@ -51,7 +53,11 @@ func NewRootCommand(options RootOptions) *cobra.Command {
 	}
 
 	configurePersistentFlags(rootCommand)
-	rootCommand.AddCommand(newStartCommand(config, version), newVersionCommand(version))
+	openStore := openCatalogStoreFunc(openCatalogStore)
+	if options.openCatalogStore != nil {
+		openStore = options.openCatalogStore
+	}
+	rootCommand.AddCommand(newStartCommand(config, version, openStore), newVersionCommand(version))
 
 	return rootCommand
 }

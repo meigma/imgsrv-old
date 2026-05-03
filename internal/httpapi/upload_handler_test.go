@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,7 +17,6 @@ import (
 
 	"github.com/meigma/imgsrv/internal/catalog"
 	"github.com/meigma/imgsrv/internal/intake"
-	sqlitestore "github.com/meigma/imgsrv/internal/store/sqlite"
 	"github.com/meigma/imgsrv/internal/upload"
 )
 
@@ -151,41 +151,6 @@ func TestGetUploadSessionReturnsStatus(t *testing.T) {
 	assert.Equal(t, "/api/jobs/job_status", payload.JobURL)
 }
 
-func TestCreateImagePersistsUploadSessionWithSQLiteStore(t *testing.T) {
-	ctx := context.Background()
-	store, err := sqlitestore.Open(ctx, sqlitestore.Config{DataDir: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, store.Close())
-	})
-
-	service, err := upload.NewService(upload.Options{
-		Repository: store,
-		NewUploadSessionID: func() (intake.UploadSessionID, error) {
-			return "upl_functional", nil
-		},
-		Now: fixedHTTPNow,
-	})
-	require.NoError(t, err)
-	handler := NewHandler(HandlerOptions{PublicationUploads: service})
-	response := httptest.NewRecorder()
-
-	handler.ServeHTTP(response, newJSONUploadRequest(validUploadMetadata()))
-
-	require.Equal(t, http.StatusAccepted, response.Code)
-	session, err := store.GetUploadSession(ctx, "upl_functional")
-	require.NoError(t, err)
-	assert.Equal(t, intake.UploadBackendTus, session.BackendRef.Kind)
-	assert.Equal(t, intake.UploadSessionUploading, session.State)
-	assert.Equal(t, catalog.VariantIdentity{
-		ReleaseName:  "ubuntu-base",
-		Version:      "2026.04.30-1",
-		OS:           "ubuntu",
-		Architecture: "x86_64",
-		Variant:      "default",
-	}, session.Intent.Identity)
-}
-
 func newUploadHandler(t *testing.T) (http.Handler, *fakeUploadRepository) {
 	t.Helper()
 
@@ -202,8 +167,10 @@ func newUploadHandler(t *testing.T) (http.Handler, *fakeUploadRepository) {
 }
 
 type fakeUploadRepository struct {
+	mu          sync.Mutex
 	createInput intake.CreateUploadSessionInput
 	createErr   error
+	claimInput  intake.ClaimUploadSessionWithJobAndSourceInput
 	claimCalls  int
 	sessions    map[intake.UploadSessionID]intake.UploadSession
 }
@@ -212,6 +179,9 @@ func (repo *fakeUploadRepository) CreateUploadSession(
 	_ context.Context,
 	input intake.CreateUploadSessionInput,
 ) (intake.UploadSession, error) {
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+
 	repo.createInput = input
 	if repo.createErr != nil {
 		return intake.UploadSession{}, repo.createErr
@@ -232,6 +202,9 @@ func (repo *fakeUploadRepository) GetUploadSession(
 	_ context.Context,
 	id intake.UploadSessionID,
 ) (intake.UploadSession, error) {
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+
 	session, ok := repo.sessions[id]
 	if !ok {
 		return intake.UploadSession{}, intake.ErrNotFound
@@ -244,6 +217,9 @@ func (repo *fakeUploadRepository) MarkUploadSessionFinished(
 	_ context.Context,
 	input intake.MarkUploadSessionFinishedInput,
 ) (intake.UploadSession, error) {
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+
 	session := repo.sessions[input.ID]
 	session.State = intake.UploadSessionFinishedUnclaimed
 	repo.sessions[input.ID] = session
@@ -255,6 +231,9 @@ func (repo *fakeUploadRepository) BeginUploadSessionClaim(
 	_ context.Context,
 	input intake.BeginUploadSessionClaimInput,
 ) (intake.UploadSession, error) {
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+
 	session := repo.sessions[input.ID]
 	session.State = intake.UploadSessionClaiming
 	repo.sessions[input.ID] = session
@@ -266,15 +245,34 @@ func (repo *fakeUploadRepository) ClaimUploadSessionWithJobAndSource(
 	_ context.Context,
 	input intake.ClaimUploadSessionWithJobAndSourceInput,
 ) (catalog.PublicationJob, error) {
-	repo.claimCalls++
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
 
-	return catalog.PublicationJob{Job: catalog.Job{ID: input.Job.ID}}, nil
+	repo.claimCalls++
+	repo.claimInput = input
+	session := repo.sessions[input.SessionID]
+	session.State = intake.UploadSessionClaimed
+	session.JobID = input.Job.ID
+	repo.sessions[input.SessionID] = session
+
+	return catalog.PublicationJob{
+		Job: catalog.Job{
+			ID:    input.Job.ID,
+			Kind:  catalog.JobKindPublication,
+			State: catalog.JobQueued,
+			Phase: catalog.JobPhaseReceived,
+		},
+		Sources: []catalog.AcceptedSourceArtifact{input.Source},
+	}, nil
 }
 
 func (repo *fakeUploadRepository) AbandonUploadSession(
 	_ context.Context,
 	input intake.AbandonUploadSessionInput,
 ) (intake.UploadSession, error) {
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+
 	session := repo.sessions[input.ID]
 	session.State = intake.UploadSessionAbandoned
 	repo.sessions[input.ID] = session
@@ -283,10 +281,21 @@ func (repo *fakeUploadRepository) AbandonUploadSession(
 }
 
 func (repo *fakeUploadRepository) ListReconcilableUploadSessions(
-	context.Context,
-	time.Time,
+	_ context.Context,
+	now time.Time,
 ) ([]intake.UploadSession, error) {
-	return nil, nil
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+
+	sessions := make([]intake.UploadSession, 0, len(repo.sessions))
+	for _, session := range repo.sessions {
+		if session.State.Reconcilable() ||
+			session.State == intake.UploadSessionUploading && !session.ExpiresAt.After(now) {
+			sessions = append(sessions, session)
+		}
+	}
+
+	return sessions, nil
 }
 
 func newJSONUploadRequest(body string) *http.Request {

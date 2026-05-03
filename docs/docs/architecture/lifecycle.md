@@ -163,14 +163,14 @@ The v1 architecture deliberately starts with:
 - an in-process worker
 - an in-process upload reconciler
 - one active publication by default
-- SQLite state
+- PostgreSQL catalog and job state
 - local accepted source artifacts and imgsrv's local filesystem CAS on one data
   volume by default
 - server-mediated direct downloads, with optional backend redirects
 
-Separate worker services, distributed queues, external databases, richer policy,
-and broader image-format support are future evolution points. They should be
-introduced after the small vertical slice proves where the real pressure is.
+Separate worker services, distributed queues, richer policy, and broader
+image-format support are future evolution points. They should be introduced
+after the small vertical slice proves where the real pressure is.
 
 Moving beyond the single-process model should be driven by implementation
 evidence. Examples include the in-process worker harming publication

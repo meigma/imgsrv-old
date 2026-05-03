@@ -29,17 +29,9 @@ const (
 	containerListenPort = "8080/tcp"
 )
 
-type catalogStoreKind string
-
-const (
-	catalogStoreSQLite   catalogStoreKind = "sqlite"
-	catalogStorePostgres catalogStoreKind = "postgres"
-)
-
 type environment struct {
 	BaseURL          string
 	DataDir          string
-	CatalogStore     catalogStoreKind
 	PostgresURL      string
 	appContainerArgs []string
 	appCustomizers   []testcontainers.ContainerCustomizer
@@ -55,8 +47,7 @@ func newEnvironment(t *testing.T, options ...environmentOption) *environment {
 	ctx := context.Background()
 	binaryPath := buildImgSrvBinary(t)
 	env := &environment{
-		DataDir:      t.TempDir(),
-		CatalogStore: catalogStoreSQLite,
+		DataDir: t.TempDir(),
 	}
 	for _, option := range options {
 		option(env)
@@ -165,11 +156,8 @@ func newPostgresEnvironment(t *testing.T) *environment {
 	)
 
 	return newEnvironment(t, func(env *environment) {
-		env.CatalogStore = catalogStorePostgres
 		env.PostgresURL = hostURL
 		env.appContainerArgs = []string{
-			"--catalog-store",
-			"postgres",
 			"--postgres-url",
 			appURL,
 		}
