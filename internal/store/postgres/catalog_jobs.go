@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 
-	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/catalog"
+	"github.com/meigma/imgsrv/internal/storage"
 )
 
 const jobColumns = `
@@ -566,7 +566,7 @@ func listPublicationSourceArtifacts(
 		); err != nil {
 			return nil, fmt.Errorf("scan publication source artifact: %w", err)
 		}
-		digest, err := cas.ParseSHA256Digest(sourceSHA256)
+		digest, err := storage.ParseSHA256Digest(sourceSHA256)
 		if err != nil {
 			return nil, fmt.Errorf("parse publication source artifact digest: %w", err)
 		}

@@ -2,12 +2,10 @@ package catalog
 
 import (
 	"fmt"
-	"path"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/meigma/imgsrv/internal/cas"
+	"github.com/meigma/imgsrv/internal/storage"
 )
 
 // ImageFormat is a directly downloadable stored image format.
@@ -32,14 +30,14 @@ func (format ImageFormat) Validate() error {
 type SourceLocationKind string
 
 const (
-	// SourceLocationLocalPath identifies a source artifact stored at a service-local filesystem path.
-	SourceLocationLocalPath SourceLocationKind = "local_path"
+	// SourceLocationPendingImage identifies a source artifact stored as a shared pending image.
+	SourceLocationPendingImage SourceLocationKind = "pending_image"
 )
 
 // Validate verifies that the source location kind is supported by the current catalog.
 func (kind SourceLocationKind) Validate() error {
 	switch kind {
-	case SourceLocationLocalPath:
+	case SourceLocationPendingImage:
 		return nil
 	default:
 		return fmt.Errorf("%w: invalid source location kind %q", ErrInvalid, kind)
@@ -63,6 +61,11 @@ func (location SourceLocation) Validate() error {
 	if strings.TrimSpace(location.Value) == "" {
 		return fmt.Errorf("%w: source location value is required", ErrInvalid)
 	}
+	if location.Kind == SourceLocationPendingImage {
+		if _, err := storage.ParsePendingImageRef(location.Value); err != nil {
+			return fmt.Errorf("%w: invalid pending image ref", ErrInvalid)
+		}
+	}
 
 	return nil
 }
@@ -79,7 +82,7 @@ type AcceptedSourceArtifact struct {
 	Location SourceLocation
 
 	// SourceSHA256 is the artifact digest of the staged source bytes.
-	SourceSHA256 cas.Digest
+	SourceSHA256 storage.Digest
 
 	// SizeBytes is the accepted source size in bytes.
 	SizeBytes int64
@@ -136,10 +139,10 @@ type ImageVariantFormat struct {
 	Format ImageFormat
 
 	// BlobDigest is the CAS blob digest.
-	BlobDigest cas.Digest
+	BlobDigest storage.Digest
 
 	// SourceSHA256 is the digest of the source upload bytes.
-	SourceSHA256 cas.Digest
+	SourceSHA256 storage.Digest
 
 	// SourceFilename is the caller-provided filename for the source upload.
 	SourceFilename string
@@ -204,17 +207,12 @@ func (format ImageVariantFormat) Validate() error {
 }
 
 // CASPathForDigest returns the remote-root-relative CAS path for a digest.
-func CASPathForDigest(digest cas.Digest) (string, error) {
-	relativePath, err := cas.BlobPath(digest)
-	if err != nil {
-		return "", err
-	}
-
-	return path.Join("cas", filepath.ToSlash(relativePath)), nil
+func CASPathForDigest(digest storage.Digest) (string, error) {
+	return storage.PublishedImageKey(digest)
 }
 
-func validateDigest(name string, digest cas.Digest) error {
-	if _, err := cas.ParseSHA256Digest(digest.String()); err != nil {
+func validateDigest(name string, digest storage.Digest) error {
+	if _, err := storage.ParseSHA256Digest(digest.String()); err != nil {
 		return fmt.Errorf("%w: invalid %s", ErrInvalid, name)
 	}
 

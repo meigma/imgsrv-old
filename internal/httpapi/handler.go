@@ -9,8 +9,8 @@ import (
 
 	"github.com/felixge/httpsnoop"
 
-	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/intake"
+	"github.com/meigma/imgsrv/internal/storage"
 	"github.com/meigma/imgsrv/internal/telemetry"
 	"github.com/meigma/imgsrv/internal/upload"
 )
@@ -28,11 +28,11 @@ type HandlerOptions struct {
 	// Telemetry instruments HTTP requests. Nil disables OpenTelemetry wrapping.
 	Telemetry *telemetry.Telemetry
 
-	// ServeCAS enables direct CAS blob serving when CASStore is configured.
+	// ServeCAS enables direct CAS blob serving when StorageStore is configured.
 	ServeCAS bool
 
-	// CASStore opens immutable blobs for direct HTTP serving.
-	CASStore cas.Store
+	// StorageStore opens immutable published images for direct HTTP serving.
+	StorageStore storage.Store
 
 	// PublicationUploads accepts publisher image uploads. Nil leaves POST /api/images scaffolded.
 	PublicationUploads PublicationUploadService
@@ -88,8 +88,8 @@ func NewHandler(options HandlerOptions) http.Handler {
 	mux.HandleFunc("GET /api/jobs/{job_id}", notImplemented)
 	mux.HandleFunc("GET /streams/v1/index.json", notImplemented)
 	mux.HandleFunc("GET /streams/v1/images.json", notImplemented)
-	if options.ServeCAS && options.CASStore != nil {
-		mux.HandleFunc("GET /cas/sha256/{prefix}/{digest}", serveCASBlob(options.CASStore))
+	if options.ServeCAS && options.StorageStore != nil {
+		mux.HandleFunc("GET /cas/sha256/{prefix}/{digest}", serveCASBlob(options.StorageStore))
 	}
 
 	handler := logRequests(options.Logger, mux)

@@ -31,11 +31,6 @@ func (layout Layout) UploadDir() string {
 	return filepath.Join(layout.root, "uploads")
 }
 
-// WorkingDir returns the imgsrv/job-owned local processing directory.
-func (layout Layout) WorkingDir() string {
-	return filepath.Join(layout.root, "working")
-}
-
 // CASDir returns the directory for immutable CAS blobs.
 func (layout Layout) CASDir() string {
 	return filepath.Join(layout.root, "cas")

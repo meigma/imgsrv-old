@@ -8,8 +8,8 @@ description: The runtime split between imgsvr, edge infrastructure, HTTPS, routi
 The default v1 deployment unit is a single Go service, PostgreSQL catalog
 state, and one data volume for local byte storage. `imgsvr` serves the write
 API, direct-download API, generated simplestreams metadata, and artifact bytes.
-CAS storage is exposed through an internal store contract and defaults to
-imgsrv's local filesystem adapter under the data volume.
+Image storage is exposed through `internal/storage.Store` and currently uses a
+filesystem adapter under the data volume.
 
 An edge proxy may terminate TLS and route traffic, but it does not serve CAS
 files as an equivalent product path. Artifact visibility and delivery policy
@@ -26,7 +26,7 @@ imgsvr
     +-- read/write --> data volume
                        |
                        +-- uploads/tus/...
-                       +-- working/jobs/...
+                       +-- ingress/jobs/...
                        +-- cas/sha256/...
 
 edge proxy
@@ -40,26 +40,20 @@ edge proxy
 This shape keeps small deployments simple while leaving room for production
 infrastructure to take over TLS and routing.
 
-The default local adapter is intentionally separate from Go CDK `fileblob`.
-`fileblob` remains available for explicit Go CDK blob URLs, but the default
-runtime path needs same-filesystem promotion, fsync of file and directory state,
-and `*os.File` readers so `net/http` can preserve sendfile-style serving for
-large image blobs.
-
 ## Go Service Responsibilities
 
 The Go service owns:
 
 - upload API handling
 - durable upload session state
-- upload reconciliation from finished transport uploads into working sources
+- upload reconciliation from finished transport uploads into shared pending images
 - direct-download API handling
 - authentication for write APIs
 - accepted source artifact tracking
 - publish metadata and format validation
 - optional materialization generation
 - generic job state and publication job details
-- CAS promotion
+- pending-image publication into immutable CAS storage
 - catalog mutation
 - generated simplestreams metadata
 - artifact byte delivery

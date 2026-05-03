@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/meigma/imgsrv/internal/cas"
+	"github.com/meigma/imgsrv/internal/storage"
 )
 
 func TestJobStateValidate(t *testing.T) {
@@ -77,7 +77,7 @@ func TestPublicationActiveKeyPreservesFieldBoundaries(t *testing.T) {
 }
 
 func TestCreatePublicationJobWithSourceInputValidateRejectsMismatchedFormat(t *testing.T) {
-	digest, err := cas.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	digest, err := storage.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	require.NoError(t, err)
 
 	err = CreatePublicationJobWithSourceInput{
@@ -97,7 +97,7 @@ func TestCreatePublicationJobWithSourceInputValidateRejectsMismatchedFormat(t *t
 		Source: AcceptedSourceArtifact{
 			Format:         ImageFormat("raw"),
 			SourceFilename: "disk.raw",
-			Location:       SourceLocation{Kind: SourceLocationLocalPath, Value: "/tmp/disk.raw"},
+			Location:       SourceLocation{Kind: SourceLocationPendingImage, Value: "ingress/jobs/job_01/source.qcow2"},
 			SourceSHA256:   digest,
 			SizeBytes:      123,
 		},
@@ -118,8 +118,8 @@ func TestImageFormatValidate(t *testing.T) {
 
 func TestSourceLocationValidate(t *testing.T) {
 	require.NoError(t, SourceLocation{
-		Kind:  SourceLocationLocalPath,
-		Value: "/tmp/imgsrv/source.qcow2",
+		Kind:  SourceLocationPendingImage,
+		Value: "ingress/jobs/job_01/source.qcow2",
 	}.Validate())
 
 	tests := []struct {
@@ -128,8 +128,12 @@ func TestSourceLocationValidate(t *testing.T) {
 	}{
 		{name: "empty kind", location: SourceLocation{Value: "/tmp/source.qcow2"}},
 		{name: "unknown kind", location: SourceLocation{Kind: "object", Value: "bucket/key"}},
-		{name: "empty value", location: SourceLocation{Kind: SourceLocationLocalPath}},
-		{name: "blank value", location: SourceLocation{Kind: SourceLocationLocalPath, Value: "  "}},
+		{name: "empty value", location: SourceLocation{Kind: SourceLocationPendingImage}},
+		{name: "blank value", location: SourceLocation{Kind: SourceLocationPendingImage, Value: "  "}},
+		{
+			name:     "invalid pending ref",
+			location: SourceLocation{Kind: SourceLocationPendingImage, Value: "/tmp/source.qcow2"},
+		},
 	}
 
 	for _, test := range tests {
@@ -143,14 +147,14 @@ func TestSourceLocationValidate(t *testing.T) {
 }
 
 func TestAcceptedSourceArtifactValidate(t *testing.T) {
-	digest, err := cas.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	digest, err := storage.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	require.NoError(t, err)
 	valid := AcceptedSourceArtifact{
 		Format:         ImageFormatQCOW2,
 		SourceFilename: "disk.qcow2",
 		Location: SourceLocation{
-			Kind:  SourceLocationLocalPath,
-			Value: "/tmp/imgsrv/source.qcow2",
+			Kind:  SourceLocationPendingImage,
+			Value: "ingress/jobs/job_01/source.qcow2",
 		},
 		SourceSHA256: digest,
 		SizeBytes:    123,
@@ -191,7 +195,7 @@ func TestAliasTypeValidate(t *testing.T) {
 }
 
 func TestCASPathForDigest(t *testing.T) {
-	digest, err := cas.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	digest, err := storage.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	require.NoError(t, err)
 
 	path, err := CASPathForDigest(digest)
@@ -201,7 +205,7 @@ func TestCASPathForDigest(t *testing.T) {
 }
 
 func TestImageVariantFormatValidateRejectsMismatchedCASPath(t *testing.T) {
-	digest, err := cas.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	digest, err := storage.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	require.NoError(t, err)
 
 	err = ImageVariantFormat{
@@ -220,7 +224,7 @@ func TestImageVariantFormatValidateRejectsMismatchedCASPath(t *testing.T) {
 }
 
 func TestIncusMaterializationValidateRejectsMismatchedMetadataCASPath(t *testing.T) {
-	digest, err := cas.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	digest, err := storage.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	require.NoError(t, err)
 
 	err = IncusMaterialization{
@@ -260,9 +264,9 @@ func TestCompletePublicationInputValidateRequiresVersionAlias(t *testing.T) {
 func testCompletePublicationInput(t *testing.T) CompletePublicationInput {
 	t.Helper()
 
-	metadataDigest, err := cas.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	metadataDigest, err := storage.ParseSHA256Digest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	require.NoError(t, err)
-	rootDigest, err := cas.ParseSHA256Digest("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	rootDigest, err := storage.ParseSHA256Digest("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
 	require.NoError(t, err)
 	metadataPath, err := CASPathForDigest(metadataDigest)
 	require.NoError(t, err)

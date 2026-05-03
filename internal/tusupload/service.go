@@ -21,6 +21,7 @@ import (
 
 	"github.com/meigma/imgsrv/internal/catalog"
 	"github.com/meigma/imgsrv/internal/intake"
+	"github.com/meigma/imgsrv/internal/storage"
 )
 
 const (
@@ -54,8 +55,8 @@ type Options struct {
 	// UploadDir is the upload-backend-owned local scratch root.
 	UploadDir string
 
-	// WorkingDir is the imgsrv/job-owned local processing directory.
-	WorkingDir string
+	// Store accepts completed upload bytes into shared storage.
+	Store storage.Store
 
 	// MaxUploadBytes limits uploaded qcow2 bytes when greater than zero.
 	MaxUploadBytes int64
@@ -93,10 +94,13 @@ func NewService(options Options) (*Service, error) {
 	if options.Repository == nil {
 		return nil, fmt.Errorf("%w: repository is required", intake.ErrInvalid)
 	}
+	if options.Store == nil {
+		return nil, fmt.Errorf("%w: storage store is required", intake.ErrInvalid)
+	}
 	if options.MaxUploadBytes < 0 {
 		return nil, fmt.Errorf("%w: max upload bytes must be non-negative", intake.ErrInvalid)
 	}
-	realm, tusDir, err := prepareLocalRealm(options.UploadDir, options.WorkingDir)
+	tusDir, err := prepareUploadDir(options.UploadDir)
 	if err != nil {
 		return nil, err
 	}
@@ -122,10 +126,9 @@ func NewService(options Options) (*Service, error) {
 	}
 
 	localBackend := LocalBackend{store: filestore.New(tusDir)}
-	claimer := intake.NewLocalSourceClaimer(realm)
 	reconciler, err := intake.NewReconciler(intake.ReconcilerOptions{
 		Repository: options.Repository,
-		Claimer:    claimer,
+		Store:      options.Store,
 		//nolint:exhaustive // This local adapter only owns tus uploads.
 		Backends: map[intake.UploadBackendKind]intake.UploadBackend{
 			intake.UploadBackendTus: localBackend,
@@ -169,31 +172,20 @@ func NewService(options Options) (*Service, error) {
 	return service, nil
 }
 
-func prepareLocalRealm(uploadDir string, workingDir string) (intake.ProcessingRealm, string, error) {
+func prepareUploadDir(uploadDir string) (string, error) {
 	if strings.TrimSpace(uploadDir) == "" {
-		return intake.ProcessingRealm{}, "", fmt.Errorf("%w: upload directory is required", intake.ErrInvalid)
-	}
-	if strings.TrimSpace(workingDir) == "" {
-		return intake.ProcessingRealm{}, "", fmt.Errorf("%w: working directory is required", intake.ErrInvalid)
+		return "", fmt.Errorf("%w: upload directory is required", intake.ErrInvalid)
 	}
 	resolvedUploadDir, err := filepath.Abs(uploadDir)
 	if err != nil {
-		return intake.ProcessingRealm{}, "", fmt.Errorf("resolve upload directory: %w", err)
-	}
-	resolvedWorkingDir, err := filepath.Abs(workingDir)
-	if err != nil {
-		return intake.ProcessingRealm{}, "", fmt.Errorf("resolve working directory: %w", err)
-	}
-	realm, err := intake.NewProcessingRealm(resolvedUploadDir, resolvedWorkingDir)
-	if err != nil {
-		return intake.ProcessingRealm{}, "", err
+		return "", fmt.Errorf("resolve upload directory: %w", err)
 	}
 	tusDir := filepath.Join(resolvedUploadDir, tusUploadSubdir)
 	if mkdirErr := os.MkdirAll(tusDir, defaultDirMode); mkdirErr != nil {
-		return intake.ProcessingRealm{}, "", fmt.Errorf("prepare tus upload directory: %w", mkdirErr)
+		return "", fmt.Errorf("prepare tus upload directory: %w", mkdirErr)
 	}
 
-	return realm, tusDir, nil
+	return tusDir, nil
 }
 
 // Handler returns the mounted tus upload handler.

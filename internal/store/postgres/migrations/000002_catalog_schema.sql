@@ -146,7 +146,7 @@ CREATE TABLE publication_source_artifacts (
     job_id TEXT NOT NULL,
     format TEXT NOT NULL CHECK (format IN ('qcow2')),
     source_filename TEXT NOT NULL,
-    source_location_kind TEXT NOT NULL CHECK (source_location_kind IN ('local_path')),
+    source_location_kind TEXT NOT NULL CHECK (source_location_kind IN ('pending_image')),
     source_location_value TEXT NOT NULL,
     source_sha256 TEXT NOT NULL,
     size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),

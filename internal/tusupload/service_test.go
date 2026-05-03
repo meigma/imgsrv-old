@@ -15,6 +15,7 @@ import (
 
 	"github.com/meigma/imgsrv/internal/catalog"
 	"github.com/meigma/imgsrv/internal/intake"
+	"github.com/meigma/imgsrv/internal/storage"
 )
 
 func TestServiceSerializesReconciliationPasses(t *testing.T) {
@@ -89,7 +90,7 @@ func newReconciliationTestService(t *testing.T, repo *blockingReconcileRepositor
 
 	reconciler, err := intake.NewReconciler(intake.ReconcilerOptions{
 		Repository: repo,
-		Claimer:    unusedClaimer{},
+		Store:      unusedStorageStore{},
 		Backends: map[intake.UploadBackendKind]intake.UploadBackend{
 			intake.UploadBackendMultipart: unusedBackend{},
 			intake.UploadBackendTus:       unusedBackend{},
@@ -113,7 +114,7 @@ func newCompletionWakeupTestService(t *testing.T, repo *completionWakeupReposito
 
 	reconciler, err := intake.NewReconciler(intake.ReconcilerOptions{
 		Repository: repo,
-		Claimer:    unusedClaimer{},
+		Store:      unusedStorageStore{},
 		Backends: map[intake.UploadBackendKind]intake.UploadBackend{
 			intake.UploadBackendMultipart: unusedBackend{},
 			intake.UploadBackendTus:       unusedBackend{},
@@ -298,13 +299,56 @@ func (unusedBackend) CompletedUpload(
 	return intake.CompletedUpload{}, errUnexpectedRepositoryCall
 }
 
-type unusedClaimer struct{}
+type unusedStorageStore struct{}
 
-func (unusedClaimer) Claim(
+func (unusedStorageStore) AcceptUploadedImage(
 	context.Context,
-	intake.ClaimSourceInput,
-) (intake.WorkingSource, error) {
-	return intake.WorkingSource{}, errUnexpectedRepositoryCall
+	storage.AcceptUploadedImageInput,
+) (storage.PendingImage, error) {
+	return storage.PendingImage{}, errUnexpectedRepositoryCall
+}
+
+func (unusedStorageStore) OpenPendingImage(
+	context.Context,
+	storage.PendingImageRef,
+) (storage.ImageReader, storage.PendingImage, error) {
+	return nil, storage.PendingImage{}, errUnexpectedRepositoryCall
+}
+
+func (unusedStorageStore) StatPendingImage(
+	context.Context,
+	storage.PendingImageRef,
+) (storage.PendingImage, error) {
+	return storage.PendingImage{}, errUnexpectedRepositoryCall
+}
+
+func (unusedStorageStore) PublishPendingImage(
+	context.Context,
+	storage.PublishPendingImageInput,
+) (storage.PublishedImage, error) {
+	return storage.PublishedImage{}, errUnexpectedRepositoryCall
+}
+
+func (unusedStorageStore) OpenPublishedImage(
+	context.Context,
+	storage.Digest,
+) (storage.ImageReader, storage.PublishedImage, error) {
+	return nil, storage.PublishedImage{}, errUnexpectedRepositoryCall
+}
+
+func (unusedStorageStore) StatPublishedImage(
+	context.Context,
+	storage.Digest,
+) (storage.PublishedImage, error) {
+	return storage.PublishedImage{}, errUnexpectedRepositoryCall
+}
+
+func (unusedStorageStore) DeletePendingImage(context.Context, storage.PendingImageRef) error {
+	return errUnexpectedRepositoryCall
+}
+
+func (unusedStorageStore) Close() error {
+	return nil
 }
 
 var errUnexpectedRepositoryCall = errors.New("unexpected repository call")

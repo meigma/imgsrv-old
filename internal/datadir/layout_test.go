@@ -12,7 +12,6 @@ func TestNewUsesDefaultRootWhenEmpty(t *testing.T) {
 
 	assert.Equal(t, DefaultDir, layout.Root())
 	assert.Equal(t, filepath.Join(DefaultDir, "uploads"), layout.UploadDir())
-	assert.Equal(t, filepath.Join(DefaultDir, "working"), layout.WorkingDir())
 	assert.Equal(t, filepath.Join(DefaultDir, "cas"), layout.CASDir())
 }
 
@@ -21,6 +20,5 @@ func TestNewResolvesConfiguredRoot(t *testing.T) {
 
 	assert.Equal(t, "/data/imgsrv", layout.Root())
 	assert.Equal(t, filepath.Join("/data/imgsrv", "uploads"), layout.UploadDir())
-	assert.Equal(t, filepath.Join("/data/imgsrv", "working"), layout.WorkingDir())
 	assert.Equal(t, filepath.Join("/data/imgsrv", "cas"), layout.CASDir())
 }

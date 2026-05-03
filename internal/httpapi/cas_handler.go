@@ -1,10 +1,11 @@
 package httpapi
 
 import (
+	"io"
 	"net/http"
 	"time"
 
-	"github.com/meigma/imgsrv/internal/cas"
+	"github.com/meigma/imgsrv/internal/storage"
 )
 
 const (
@@ -12,18 +13,18 @@ const (
 	octetStreamMediaType  = "application/octet-stream"
 )
 
-func serveCASBlob(store cas.Store) http.HandlerFunc {
+func serveCASBlob(store storage.Store) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
-		digest, err := cas.ParseSHA256Digest(request.PathValue("digest"))
+		digest, err := storage.ParseSHA256Digest(request.PathValue("digest"))
 		if err != nil || request.PathValue("prefix") != digest.Shard() {
 			http.NotFound(writer, request)
 
 			return
 		}
 
-		reader, _, err := store.OpenBlob(request.Context(), digest)
+		reader, _, err := store.OpenPublishedImage(request.Context(), digest)
 		if err != nil {
-			if cas.IsNotFound(err) || cas.IsNonRegular(err) || cas.IsInvalidDigest(err) {
+			if storage.IsNotFound(err) || storage.IsInvalid(err) {
 				http.NotFound(writer, request)
 
 				return
@@ -34,11 +35,17 @@ func serveCASBlob(store cas.Store) http.HandlerFunc {
 			return
 		}
 		defer closeBlob(reader)
+		readSeeker, ok := reader.(io.ReadSeeker)
+		if !ok {
+			http.Error(writer, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+
+			return
+		}
 
 		writer.Header().Set("Cache-Control", immutableCacheControl)
 		writer.Header().Set("Content-Type", octetStreamMediaType)
 		writer.Header().Set("ETag", `"`+digest.String()+`"`)
-		http.ServeContent(writer, request, digest.String(), time.Time{}, reader)
+		http.ServeContent(writer, request, digest.String(), time.Time{}, readSeeker)
 	}
 }
 

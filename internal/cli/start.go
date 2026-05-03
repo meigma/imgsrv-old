@@ -7,17 +7,16 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
-	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/catalog"
 	"github.com/meigma/imgsrv/internal/datadir"
 	"github.com/meigma/imgsrv/internal/httpapi"
 	"github.com/meigma/imgsrv/internal/intake"
+	"github.com/meigma/imgsrv/internal/storage"
 	postgresstore "github.com/meigma/imgsrv/internal/store/postgres"
 	"github.com/meigma/imgsrv/internal/telemetry"
 	"github.com/meigma/imgsrv/internal/tusupload"
@@ -46,8 +45,7 @@ func newStartCommand(config *viper.Viper, version string, openStore openCatalogS
 	}
 	command.Flags().String("listen", defaultListenAddress, "address for the HTTP server to listen on")
 	command.Flags().
-		String("data-dir", datadir.DefaultDir, "directory for local upload scratch, working files, and default CAS data")
-	command.Flags().String("cas-blob-url", "", "Go CDK blob URL for immutable CAS storage")
+		String("data-dir", datadir.DefaultDir, "directory for local upload scratch and shared filesystem storage")
 	command.Flags().Int64("max-upload-bytes", 0, "maximum qcow2 upload size in bytes; 0 disables the app-level cap")
 	command.Flags().String("postgres-url", "", "PostgreSQL connection URL for the catalog store")
 	command.Flags().Bool("serve-cas", defaultServeCAS, "serve immutable CAS blobs from the HTTP server")
@@ -75,29 +73,26 @@ func runStartCommand(
 		return fmt.Errorf("open catalog store: %w", err)
 	}
 
-	casStore, err := cas.Open(ctx, configuredCAS(config, layout))
+	imageStore, err := storage.OpenFilesystemStore(layout.Root())
 	if err != nil {
-		return closeStoresAfter(fmt.Errorf("open cas: %w", err), store, nil)
-	}
-	if prepareErr := prepareProcessingDirs(layout); prepareErr != nil {
-		return closeStoresAfter(prepareErr, store, casStore)
+		return closeStoresAfter(fmt.Errorf("open storage: %w", err), store, nil)
 	}
 
 	uploadService, err := upload.NewService(upload.Options{
 		Repository: store,
 	})
 	if err != nil {
-		return closeStoresAfter(fmt.Errorf("configure upload intake: %w", err), store, casStore)
+		return closeStoresAfter(fmt.Errorf("configure upload intake: %w", err), store, imageStore)
 	}
 	tusUploadService, err := tusupload.NewService(tusupload.Options{
 		Repository:     store,
 		UploadDir:      layout.UploadDir(),
-		WorkingDir:     layout.WorkingDir(),
+		Store:          imageStore,
 		MaxUploadBytes: config.GetInt64("max-upload-bytes"),
 		Logger:         logger,
 	})
 	if err != nil {
-		return closeStoresAfter(fmt.Errorf("configure tus upload intake: %w", err), store, casStore)
+		return closeStoresAfter(fmt.Errorf("configure tus upload intake: %w", err), store, imageStore)
 	}
 
 	telemetryProviders, err := telemetry.New(ctx, telemetry.Config{
@@ -106,10 +101,10 @@ func runStartCommand(
 		MetricsPath:    config.GetString("metrics-path"),
 	})
 	if err != nil {
-		return closeStoresAfter(err, store, casStore)
+		return closeStoresAfter(err, store, imageStore)
 	}
 
-	servers := startCommandServers(config, logger, telemetryProviders, casStore, uploadService, tusUploadService)
+	servers := startCommandServers(config, logger, telemetryProviders, imageStore, uploadService, tusUploadService)
 	tusUploadService.Start(context.Background())
 	runErr := runHTTPServers(ctx, telemetryProviders, servers)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
@@ -118,14 +113,14 @@ func runStartCommand(
 		runErr = errors.Join(runErr, fmt.Errorf("shutdown tus upload service: %w", shutdownErr))
 	}
 
-	return closeStoresAfter(runErr, store, casStore)
+	return closeStoresAfter(runErr, store, imageStore)
 }
 
 func startCommandServers(
 	config *viper.Viper,
 	logger *slog.Logger,
 	telemetryProviders *telemetry.Telemetry,
-	casStore cas.Store,
+	imageStore storage.Store,
 	uploadService *upload.Service,
 	tusUploadService *tusupload.Service,
 ) []serverSpec {
@@ -138,7 +133,7 @@ func startCommandServers(
 					Logger:             logger,
 					Telemetry:          telemetryProviders,
 					ServeCAS:           config.GetBool("serve-cas"),
-					CASStore:           casStore,
+					StorageStore:       imageStore,
 					PublicationUploads: uploadService,
 					TusUploads:         tusUploadService.Handler(),
 					TusUploadPath:      tusupload.BasePath,
@@ -159,24 +154,6 @@ func startCommandServers(
 	}
 
 	return servers
-}
-
-func prepareProcessingDirs(layout datadir.Layout) error {
-	for _, dir := range []string{layout.UploadDir(), layout.WorkingDir()} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("prepare processing directory %q: %w", dir, err)
-		}
-	}
-
-	return nil
-}
-
-func configuredCAS(config *viper.Viper, layout datadir.Layout) cas.Config {
-	if blobURL := config.GetString("cas-blob-url"); blobURL != "" {
-		return cas.Config{BlobURL: blobURL}
-	}
-
-	return cas.Config{Dir: layout.CASDir()}
 }
 
 type catalogStore interface {
@@ -247,10 +224,10 @@ func shutdownHTTPServers(telemetryProviders *telemetry.Telemetry, servers []serv
 	return nil
 }
 
-func closeStoresAfter(runErr error, store catalogStore, casStore cas.Store) error {
-	if casStore != nil {
-		if closeErr := casStore.Close(); closeErr != nil {
-			runErr = errors.Join(runErr, fmt.Errorf("close cas: %w", closeErr))
+func closeStoresAfter(runErr error, store catalogStore, imageStore storage.Store) error {
+	if imageStore != nil {
+		if closeErr := imageStore.Close(); closeErr != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("close storage: %w", closeErr))
 		}
 	}
 	if store != nil {
