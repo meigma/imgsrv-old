@@ -58,11 +58,12 @@ PostgreSQL is the required catalog store. Provide the connection URL with
 `--postgres-url` or `IMGSRV_POSTGRES_URL`; startup applies embedded database
 migrations before binding the HTTP server.
 
-The server stores local upload scratch and shared filesystem image storage under
-`.imgsrv/` by default. Completed tus uploads are copied into shared pending
-storage under `ingress/jobs/...`; published immutable bytes live under
-`cas/sha256/...`. Use `--data-dir` or `IMGSRV_DATA_DIR` to place that storage
-root elsewhere.
+The server keeps node-local upload scratch under `.imgsrv/uploads/` by default.
+Completed tus uploads are copied into shared image storage under
+`.imgsrv/storage/ingress/jobs/...`; published immutable bytes live under
+`.imgsrv/storage/cas/sha256/...`. Use `--data-dir` or `IMGSRV_DATA_DIR` for
+local scratch, and `--storage-dir` or `IMGSRV_STORAGE_DIR` for the shared
+filesystem storage root.
 
 `POST /api/images` currently initializes durable resumable upload intake. It
 accepts JSON publication metadata, records an `uploading` upload session, and

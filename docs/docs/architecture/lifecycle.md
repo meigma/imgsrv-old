@@ -164,8 +164,8 @@ The v1 architecture deliberately starts with:
 - an in-process upload reconciler
 - one active publication by default
 - PostgreSQL catalog and job state
-- shared pending source artifacts and published CAS bytes on one filesystem
-  storage root by default
+- node-local tus scratch and a separately configurable shared filesystem storage
+  root for pending source artifacts and published CAS bytes
 - server-mediated direct downloads, with optional backend redirects
 
 Separate worker services, distributed queues, richer policy, and broader

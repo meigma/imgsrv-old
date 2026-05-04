@@ -31,7 +31,12 @@ func (layout Layout) UploadDir() string {
 	return filepath.Join(layout.root, "uploads")
 }
 
+// StorageDir returns the default shared filesystem image storage directory.
+func (layout Layout) StorageDir() string {
+	return filepath.Join(layout.root, "storage")
+}
+
 // CASDir returns the directory for immutable CAS blobs.
 func (layout Layout) CASDir() string {
-	return filepath.Join(layout.root, "cas")
+	return filepath.Join(layout.StorageDir(), "cas")
 }

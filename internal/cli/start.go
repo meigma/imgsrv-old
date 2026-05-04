@@ -45,7 +45,9 @@ func newStartCommand(config *viper.Viper, version string, openStore openCatalogS
 	}
 	command.Flags().String("listen", defaultListenAddress, "address for the HTTP server to listen on")
 	command.Flags().
-		String("data-dir", datadir.DefaultDir, "directory for local upload scratch and shared filesystem storage")
+		String("data-dir", datadir.DefaultDir, "directory for node-local service state and upload scratch")
+	command.Flags().
+		String("storage-dir", "", "shared filesystem storage root for pending images and published CAS blobs")
 	command.Flags().Int64("max-upload-bytes", 0, "maximum qcow2 upload size in bytes; 0 disables the app-level cap")
 	command.Flags().String("postgres-url", "", "PostgreSQL connection URL for the catalog store")
 	command.Flags().Bool("serve-cas", defaultServeCAS, "serve immutable CAS blobs from the HTTP server")
@@ -73,7 +75,7 @@ func runStartCommand(
 		return fmt.Errorf("open catalog store: %w", err)
 	}
 
-	imageStore, err := storage.OpenFilesystemStore(layout.Root())
+	imageStore, err := storage.OpenFilesystemStore(configuredStorageDir(config, layout))
 	if err != nil {
 		return closeStoresAfter(fmt.Errorf("open storage: %w", err), store, nil)
 	}
@@ -154,6 +156,14 @@ func startCommandServers(
 	}
 
 	return servers
+}
+
+func configuredStorageDir(config *viper.Viper, layout datadir.Layout) string {
+	if storageDir := config.GetString("storage-dir"); storageDir != "" {
+		return storageDir
+	}
+
+	return layout.StorageDir()
 }
 
 type catalogStore interface {

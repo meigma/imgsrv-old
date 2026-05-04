@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/meigma/imgsrv/internal/catalog"
-	"github.com/meigma/imgsrv/internal/datadir"
 	"github.com/meigma/imgsrv/internal/intake"
 	"github.com/meigma/imgsrv/internal/storage"
 	postgresstore "github.com/meigma/imgsrv/internal/store/postgres"
@@ -87,7 +86,7 @@ func (inspector *inspector) assertPendingSource(
 	require.Equal(t, catalog.SourceLocationPendingImage, source.Location.Kind)
 	ref, err := storage.ParsePendingImageRef(source.Location.Value)
 	require.NoError(t, err)
-	hostPath := inspector.env.hostPath(ref.Key())
+	hostPath := inspector.env.hostStoragePath(ref.Key())
 	actual, err := os.ReadFile(hostPath)
 	require.NoError(t, err)
 	assert.Equal(t, expected, actual)
@@ -108,7 +107,7 @@ func (inspector *inspector) assertTusUploadCleaned(t *testing.T, uploadSessionID
 func (inspector *inspector) assertNoCASBlobs(t *testing.T) {
 	t.Helper()
 
-	casDir := filepath.Join(datadir.New(inspector.env.DataDir).CASDir(), "sha256")
+	casDir := filepath.Join(inspector.env.StorageDir, "cas", "sha256")
 	err := filepath.WalkDir(casDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr

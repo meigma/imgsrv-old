@@ -129,37 +129,40 @@ when no non-tombstoned catalog record still references it.
 
 ## Default File-Backed Layout
 
-The default local deployment uses PostgreSQL for catalog state and one
-filesystem storage root for upload scratch, pending source images, and immutable
-published bytes:
+The default local deployment uses PostgreSQL for catalog state, node-local
+upload scratch, and a filesystem storage root for shared pending source images
+and immutable published bytes:
 
 ```text
 /data/imgsvr/
   uploads/
     tus/
 
-  ingress/
-    jobs/<job_id>/
-      source.qcow2
+  storage/
+    ingress/
+      jobs/<job_id>/
+        source.qcow2
 
-  cas/
-    sha256/
-      aa/
-        aaa...
-      bb/
-        bbb...
+    cas/
+      sha256/
+        aa/
+          aaa...
+        bb/
+          bbb...
 ```
 
-The upload directory is local scratch owned by the upload backend, such as the
-embedded `tusd` filestore. Completed uploads are accepted into shared pending
-storage before a publication job is queued, and jobs refer to
+The upload directory is node-local scratch owned by the upload backend, such as
+the embedded `tusd` filestore. Completed uploads are accepted into shared
+pending storage before a publication job is queued, and jobs refer to
 `ingress/jobs/<job_id>/source.qcow2` rather than upload-backend local paths.
 
 The application storage contract is `internal/storage.Store`. The current
-runtime adapter is filesystem-backed at the data root, with pending images under
-`ingress/` and published immutable bytes under `cas/`. Because published keys
-already include the leading `cas/`, callers open the store at the shared root,
-not at the `cas/` subdirectory.
+runtime adapter is filesystem-backed at the configured shared storage root, with
+pending images under `ingress/` and published immutable bytes under `cas/`.
+Because published keys already include the leading `cas/`, callers open the
+store at the shared root, not at the `cas/` subdirectory. In multi-node
+deployments, the shared storage root must be common to all API and worker nodes;
+the upload scratch directory should remain node-local.
 
 ## Content-Addressed Storage
 
