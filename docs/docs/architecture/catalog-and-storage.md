@@ -1,6 +1,6 @@
 ---
 title: Catalog And Storage Architecture
-description: The architecture for release identity, immutable catalog records, aliases, upload scratch, working sources, and CAS storage.
+description: The architecture for release identity, immutable catalog records, aliases, upload scratch, pending sources, and CAS storage.
 ---
 
 # Catalog And Storage Architecture
@@ -129,44 +129,40 @@ when no non-tombstoned catalog record still references it.
 
 ## Default File-Backed Layout
 
-The default local deployment separates durable state, upload scratch, working
-sources, and immutable blobs on one data volume:
+The default local deployment uses PostgreSQL for catalog state, node-local
+upload scratch, and a filesystem storage root for shared pending source images
+and immutable published bytes:
 
 ```text
 /data/imgsvr/
-  state/
-    imgsvr.db
-
   uploads/
     tus/
 
-  working/
-    jobs/<job_id>/
+  storage/
+    ingress/
+      jobs/<job_id>/
+        source.qcow2
 
-  cas/
-    sha256/
-      aa/
-        aaa...
-      bb/
-        bbb...
+    cas/
+      sha256/
+        aa/
+          aaa...
+        bb/
+          bbb...
 ```
 
-The upload directory is owned by the upload backend, such as `tusd` filestore.
-The working directory is owned by imgsrv publication jobs. Completed uploads are
-claimed into working sources before processing, and jobs read from working
-sources rather than from upload backend files. Remote storage is the publication
-sink, not the place where upload-session processing or source validation runs.
+The upload directory is node-local scratch owned by the upload backend, such as
+the embedded `tusd` filestore. Completed uploads are accepted into shared
+pending storage before a publication job is queued, and jobs refer to
+`ingress/jobs/<job_id>/source.qcow2` rather than upload-backend local paths.
 
-When resumable uploads are enabled, the upload and working directories must be
-local filesystem paths with compatible move or hardlink semantics. The service
-should fail startup if the configured local upload and working paths cannot
-support the claim operation safely.
-
-The application CAS storage contract is `internal/cas.Store`. The default
-runtime adapter is imgsrv's local filesystem CAS at `cas/`, preserving durable
-promotion and direct `*os.File` serving for large image downloads. Deployments
-can opt into explicit Go CDK blob URLs without changing public CAS paths, but
-each promised backend needs its own integration coverage.
+The application storage contract is `internal/storage.Store`. The current
+runtime adapter is filesystem-backed at the configured shared storage root, with
+pending images under `ingress/` and published immutable bytes under `cas/`.
+Because published keys already include the leading `cas/`, callers open the
+store at the shared root, not at the `cas/` subdirectory. In multi-node
+deployments, the shared storage root must be common to all API and worker nodes;
+the upload scratch directory should remain node-local.
 
 ## Content-Addressed Storage
 
@@ -193,9 +189,9 @@ contract.
 Clients must never observe a half-published image.
 
 The upload reconciler first converges completed upload sessions into accepted
-source artifacts in the working directory. The publication worker then reads
-accepted source artifacts, validates files, computes format digests, generates
-materialization blobs when requested, writes finalized blobs to the configured
-remote sink, and then commits catalog and job state in one atomic store
-operation. Generated read responses must not include records whose referenced
-blobs are not already present in the sink.
+source artifacts backed by shared pending images. The publication worker then
+reads accepted source artifacts, validates files, computes format digests,
+generates materialization blobs when requested, writes finalized blobs under the
+published CAS namespace, and then commits catalog and job state in one atomic
+store operation. Generated read responses must not include records whose
+referenced blobs are not already present in published storage.

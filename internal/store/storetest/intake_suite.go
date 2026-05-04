@@ -283,8 +283,8 @@ func testAcceptedSourceArtifact(t *testing.T, jobID catalog.JobID) catalog.Accep
 		Format:         catalog.ImageFormatQCOW2,
 		SourceFilename: "disk.qcow2",
 		Location: catalog.SourceLocation{
-			Kind:  catalog.SourceLocationLocalPath,
-			Value: "working/jobs/" + string(jobID) + "/disk.qcow2",
+			Kind:  catalog.SourceLocationPendingImage,
+			Value: "ingress/jobs/" + string(jobID) + "/source.qcow2",
 		},
 		SourceSHA256: mustCatalogDigest(t, string(jobID)+"disk"),
 		SizeBytes:    456,

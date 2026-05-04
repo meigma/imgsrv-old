@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/catalog"
+	"github.com/meigma/imgsrv/internal/storage"
 )
 
 // CompletePublication commits verified publication work into visible catalog state.
@@ -323,7 +323,7 @@ func insertPublicationCASBlobs(
 func insertCatalogCASBlob(
 	ctx context.Context,
 	tx *transaction,
-	digest cas.Digest,
+	digest storage.Digest,
 	sizeBytes int64,
 	casPath string,
 	createdAt time.Time,
@@ -333,7 +333,7 @@ func insertCatalogCASBlob(
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (algorithm, digest) DO NOTHING
 	`,
-		cas.AlgorithmSHA256,
+		storage.AlgorithmSHA256,
 		digest.String(),
 		sizeBytes,
 		casPath,
@@ -349,7 +349,7 @@ func insertCatalogCASBlob(
 		SELECT size_bytes, cas_path
 		FROM cas_blobs
 		WHERE algorithm = ? AND digest = ?
-	`, cas.AlgorithmSHA256, digest.String()).Scan(&size, &path)
+	`, storage.AlgorithmSHA256, digest.String()).Scan(&size, &path)
 	if err == nil {
 		if size != sizeBytes || path != casPath {
 			return fmt.Errorf("%w: cas blob %q already has different metadata",
@@ -410,7 +410,7 @@ func insertImageVariantFormat(
 		format.ID,
 		format.ImageVariantID,
 		format.Format,
-		cas.AlgorithmSHA256,
+		storage.AlgorithmSHA256,
 		format.BlobDigest.String(),
 		format.SourceSHA256.String(),
 		format.SourceFilename,
@@ -441,7 +441,7 @@ func insertIncusMaterialization(
 	`,
 		materialization.ID,
 		materialization.ImageFormatID,
-		cas.AlgorithmSHA256,
+		storage.AlgorithmSHA256,
 		materialization.MetadataBlobDigest.String(),
 		materialization.MetadataSourceSHA256.String(),
 		materialization.SimplestreamsArchitecture,

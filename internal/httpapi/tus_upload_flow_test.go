@@ -17,6 +17,7 @@ import (
 
 	"github.com/meigma/imgsrv/internal/catalog"
 	"github.com/meigma/imgsrv/internal/intake"
+	"github.com/meigma/imgsrv/internal/storage"
 	"github.com/meigma/imgsrv/internal/tusupload"
 	"github.com/meigma/imgsrv/internal/upload"
 )
@@ -27,6 +28,11 @@ func TestLocalTusUploadFlowCreatesQueuedPublicationJob(t *testing.T) {
 
 	root := t.TempDir()
 	repo := &fakeUploadRepository{sessions: make(map[intake.UploadSessionID]intake.UploadSession)}
+	imageStore, err := storage.OpenFilesystemStore(root)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, imageStore.Close())
+	})
 
 	uploadService, err := upload.NewService(upload.Options{
 		Repository: repo,
@@ -39,7 +45,7 @@ func TestLocalTusUploadFlowCreatesQueuedPublicationJob(t *testing.T) {
 	tusService, err := tusupload.NewService(tusupload.Options{
 		Repository: repo,
 		UploadDir:  prepareFlowDir(t, filepath.Join(root, "uploads")),
-		WorkingDir: prepareFlowDir(t, filepath.Join(root, "working")),
+		Store:      imageStore,
 		NewJobID: func() (catalog.JobID, error) {
 			return "job_flow", nil
 		},
@@ -97,7 +103,8 @@ func TestLocalTusUploadFlowCreatesQueuedPublicationJob(t *testing.T) {
 	assert.Equal(t, catalog.JobID("job_flow"), claim.Job.ID)
 	assert.Equal(t, "disk.qcow2", claim.Source.SourceFilename)
 	assert.Equal(t, int64(len("qcow2 data")), claim.Source.SizeBytes)
-	assert.True(t, filepath.IsAbs(claim.Source.Location.Value))
+	assert.Equal(t, catalog.SourceLocationPendingImage, claim.Source.Location.Kind)
+	assert.Equal(t, "ingress/jobs/job_flow/source.qcow2", claim.Source.Location.Value)
 }
 
 func prepareFlowDir(t *testing.T, dir string) string {

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"path"
 
-	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/catalog"
+	"github.com/meigma/imgsrv/internal/storage"
 )
 
 const imageVariantColumns = `
@@ -229,11 +229,11 @@ func scanImageFormat(scanner rowScanner) (catalog.ImageVariantFormat, error) {
 	}
 
 	var err error
-	format.BlobDigest, err = cas.ParseSHA256Digest(blobDigest)
+	format.BlobDigest, err = storage.ParseSHA256Digest(blobDigest)
 	if err != nil {
 		return catalog.ImageVariantFormat{}, fmt.Errorf("parse blob digest: %w", err)
 	}
-	format.SourceSHA256, err = cas.ParseSHA256Digest(sourceSHA256)
+	format.SourceSHA256, err = storage.ParseSHA256Digest(sourceSHA256)
 	if err != nil {
 		return catalog.ImageVariantFormat{}, fmt.Errorf("parse source digest: %w", err)
 	}
@@ -343,11 +343,11 @@ func scanIncusMaterialization(scanner rowScanner) (catalog.IncusMaterialization,
 	}
 
 	var err error
-	materialization.MetadataBlobDigest, err = cas.ParseSHA256Digest(metadataBlobDigest)
+	materialization.MetadataBlobDigest, err = storage.ParseSHA256Digest(metadataBlobDigest)
 	if err != nil {
 		return catalog.IncusMaterialization{}, fmt.Errorf("parse metadata blob digest: %w", err)
 	}
-	materialization.MetadataSourceSHA256, err = cas.ParseSHA256Digest(metadataSourceSHA256)
+	materialization.MetadataSourceSHA256, err = storage.ParseSHA256Digest(metadataSourceSHA256)
 	if err != nil {
 		return catalog.IncusMaterialization{}, fmt.Errorf("parse metadata source digest: %w", err)
 	}

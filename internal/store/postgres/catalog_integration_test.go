@@ -17,9 +17,9 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
-	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/catalog"
 	"github.com/meigma/imgsrv/internal/intake"
+	"github.com/meigma/imgsrv/internal/storage"
 	"github.com/meigma/imgsrv/internal/store/storetest"
 )
 
@@ -353,7 +353,7 @@ func TestInsertCatalogCASBlobHandlesConcurrentCompatibleInsert(t *testing.T) {
 		INSERT INTO cas_blobs (algorithm, digest, size_bytes, cas_path, created_at)
 		VALUES (?, ?, ?, ?, ?)
 	`,
-		cas.AlgorithmSHA256,
+		storage.AlgorithmSHA256,
 		digest.String(),
 		int64(456),
 		casPath,
@@ -638,8 +638,8 @@ func testPostgresSourceArtifact(t *testing.T, jobID catalog.JobID) catalog.Accep
 		Format:         catalog.ImageFormatQCOW2,
 		SourceFilename: "disk.qcow2",
 		Location: catalog.SourceLocation{
-			Kind:  catalog.SourceLocationLocalPath,
-			Value: "working/jobs/" + string(jobID) + "/disk.qcow2",
+			Kind:  catalog.SourceLocationPendingImage,
+			Value: "ingress/jobs/" + string(jobID) + "/source.qcow2",
 		},
 		SourceSHA256: mustPostgresDigest(t, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
 		SizeBytes:    456,
@@ -756,16 +756,16 @@ func insertTestPostgresReleaseVersion(
 	require.NoError(t, err)
 }
 
-func mustPostgresDigest(t *testing.T, value string) cas.Digest {
+func mustPostgresDigest(t *testing.T, value string) storage.Digest {
 	t.Helper()
 
-	digest, err := cas.ParseSHA256Digest(value)
+	digest, err := storage.ParseSHA256Digest(value)
 	require.NoError(t, err)
 
 	return digest
 }
 
-func mustPostgresCASPath(t *testing.T, digest cas.Digest) string {
+func mustPostgresCASPath(t *testing.T, digest storage.Digest) string {
 	t.Helper()
 
 	path, err := catalog.CASPathForDigest(digest)

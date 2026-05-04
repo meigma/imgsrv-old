@@ -8,9 +8,10 @@ direct download APIs, and optionally expose metadata that Incus can consume as a
 remote image source.
 
 Status: early implementation. The service entrypoint, HTTP API scaffold,
-durable upload intake, PostgreSQL catalog store, pluggable CAS storage, and direct CAS
-blob serving exist; publication worker logic has not landed yet. The current
-product direction is captured in the [architecture docs](docs/docs/architecture/index.md).
+durable upload intake, PostgreSQL catalog store, filesystem image storage, and
+direct CAS blob serving exist; publication worker logic has not landed yet. The
+current product direction is captured in the
+[architecture docs](docs/docs/architecture/index.md).
 
 ## Repository Layout
 
@@ -57,24 +58,22 @@ PostgreSQL is the required catalog store. Provide the connection URL with
 `--postgres-url` or `IMGSRV_POSTGRES_URL`; startup applies embedded database
 migrations before binding the HTTP server.
 
-The server stores local upload scratch, working files, and default CAS data
-under `.imgsrv/` by default. CAS uses imgsrv's local filesystem adapter under
-that directory so local promotion remains durable and direct serving can return
-files through the kernel fast path. Use `--data-dir` or `IMGSRV_DATA_DIR` to
-place local upload scratch, working files, and default CAS data elsewhere. Use
-`--cas-blob-url` or `IMGSRV_CAS_BLOB_URL` to opt into a Go CDK blob bucket.
-S3-compatible storage is not documented as supported until a driver and
-integration tests are added. Explicit `file://` blob URLs use Go CDK `fileblob`
-behavior and are not the hardened default local adapter.
+The server keeps node-local upload scratch under `.imgsrv/uploads/` by default.
+Completed tus uploads are copied into shared image storage under
+`.imgsrv/storage/ingress/jobs/...`; published immutable bytes live under
+`.imgsrv/storage/cas/sha256/...`. Use `--data-dir` or `IMGSRV_DATA_DIR` for
+local scratch, and `--storage-dir` or `IMGSRV_STORAGE_DIR` for the shared
+filesystem storage root.
 
 `POST /api/images` currently initializes durable resumable upload intake. It
 accepts JSON publication metadata, records an `uploading` upload session, and
 returns the session ID plus the tus creation URL and required tus metadata
 header value. Clients then upload qcow2 bytes through `/api/uploads/tus/`.
 When tusd reports completion, imgsrv claims the local tus file into job-owned
-working storage, records a queued publication job plus accepted source artifact,
-and exposes the job URL through `GET /api/uploads/{upload_session_id}`. It does
-not authenticate requests yet, run a worker, promote bytes into CAS, or publish
+shared pending storage, records a queued publication job plus accepted source
+artifact, and exposes the job URL through
+`GET /api/uploads/{upload_session_id}`. It does not authenticate requests yet,
+run a worker, promote bytes into published CAS storage, or publish
 catalog-visible image records. Use `--max-upload-bytes` or
 `IMGSRV_MAX_UPLOAD_BYTES` to enforce an optional qcow2 upload size cap; the
 default `0` leaves the app-level cap disabled.

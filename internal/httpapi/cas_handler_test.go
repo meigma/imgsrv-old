@@ -13,9 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	_ "gocloud.dev/blob/memblob" // register mem:// CAS blob URLs for HTTP tests.
 
-	"github.com/meigma/imgsrv/internal/cas"
+	"github.com/meigma/imgsrv/internal/storage"
 )
 
 func TestStaticCASRouteIsNotRegisteredByDefault(t *testing.T) {
@@ -32,7 +31,7 @@ func TestStaticCASRouteCanBeDisabled(t *testing.T) {
 	store := openTestCASStore(t)
 	digest := putTestCASBlob(t, store)
 	handler := NewHandler(HandlerOptions{
-		CASStore: store,
+		StorageStore: store,
 	})
 	request := httptest.NewRequest(http.MethodGet, casTarget(digest), nil)
 	response := httptest.NewRecorder()
@@ -46,8 +45,8 @@ func TestStaticCASRouteServesBlob(t *testing.T) {
 	store := openTestCASStore(t)
 	digest := putTestCASBlob(t, store)
 	handler := NewHandler(HandlerOptions{
-		ServeCAS: true,
-		CASStore: store,
+		ServeCAS:     true,
+		StorageStore: store,
 	})
 	request := httptest.NewRequest(http.MethodGet, casTarget(digest), nil)
 	response := httptest.NewRecorder()
@@ -67,8 +66,8 @@ func TestStaticCASRouteHandlesIfNoneMatch(t *testing.T) {
 	store := openTestCASStore(t)
 	digest := putTestCASBlob(t, store)
 	handler := NewHandler(HandlerOptions{
-		ServeCAS: true,
-		CASStore: store,
+		ServeCAS:     true,
+		StorageStore: store,
 	})
 	request := httptest.NewRequest(http.MethodGet, casTarget(digest), nil)
 	request.Header.Set("If-None-Match", `"`+digest.String()+`"`)
@@ -86,8 +85,8 @@ func TestStaticCASRouteIgnoresStaleIfNoneMatch(t *testing.T) {
 	digest := putTestCASBlob(t, store)
 	stale := digestForContent(t, "different content")
 	handler := NewHandler(HandlerOptions{
-		ServeCAS: true,
-		CASStore: store,
+		ServeCAS:     true,
+		StorageStore: store,
 	})
 	request := httptest.NewRequest(http.MethodGet, casTarget(digest), nil)
 	request.Header.Set("If-None-Match", `"`+stale.String()+`"`)
@@ -104,8 +103,8 @@ func TestStaticCASRouteSupportsHead(t *testing.T) {
 	store := openTestCASStore(t)
 	digest := putTestCASBlob(t, store)
 	handler := NewHandler(HandlerOptions{
-		ServeCAS: true,
-		CASStore: store,
+		ServeCAS:     true,
+		StorageStore: store,
 	})
 	request := httptest.NewRequest(http.MethodHead, casTarget(digest), nil)
 	response := httptest.NewRecorder()
@@ -123,8 +122,8 @@ func TestStaticCASRouteSupportsRangeRequests(t *testing.T) {
 	store := openTestCASStore(t)
 	digest := putTestCASBlob(t, store)
 	handler := NewHandler(HandlerOptions{
-		ServeCAS: true,
-		CASStore: store,
+		ServeCAS:     true,
+		StorageStore: store,
 	})
 	request := httptest.NewRequest(http.MethodGet, casTarget(digest), nil)
 	request.Header.Set("Range", "bytes=0-4")
@@ -145,8 +144,8 @@ func TestStaticCASRouteRejectsInvalidPaths(t *testing.T) {
 	digest := digestForContent(t, "missing blob")
 	uppercaseDigest := strings.ToUpper(digest.String())
 	handler := NewHandler(HandlerOptions{
-		ServeCAS: true,
-		CASStore: store,
+		ServeCAS:     true,
+		StorageStore: store,
 	})
 
 	tests := []struct {
@@ -195,10 +194,10 @@ func TestStaticCASRouteRejectsInvalidPaths(t *testing.T) {
 	}
 }
 
-func openTestCASStore(t *testing.T) cas.Store {
+func openTestCASStore(t *testing.T) storage.Store {
 	t.Helper()
 
-	store, err := cas.Open(context.Background(), cas.Config{BlobURL: "mem://"})
+	store, err := storage.OpenFilesystemStore(t.TempDir())
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		require.NoError(t, store.Close())
@@ -207,30 +206,41 @@ func openTestCASStore(t *testing.T) cas.Store {
 	return store
 }
 
-func putTestCASBlob(t *testing.T, store cas.Store) cas.Digest {
+func putTestCASBlob(t *testing.T, store storage.Store) storage.Digest {
 	t.Helper()
 
 	const content = "hello world"
 
 	digest := digestForContent(t, content)
-	sourcePath := filepath.Join(t.TempDir(), "staged-blob")
-	require.NoError(t, os.WriteFile(sourcePath, []byte(content), 0o600))
-	_, err := store.Promote(context.Background(), sourcePath, digest)
+	uploadPath := filepath.Join(t.TempDir(), "uploaded-image")
+	require.NoError(t, os.WriteFile(uploadPath, []byte(content), 0o600))
+	pending, err := store.AcceptUploadedImage(context.Background(), storage.AcceptUploadedImageInput{
+		JobID: "job_http",
+		Uploaded: storage.UploadedImage{
+			LocalPath: uploadPath,
+		},
+		ExpectedDigest: digest,
+	})
+	require.NoError(t, err)
+	_, err = store.PublishPendingImage(context.Background(), storage.PublishPendingImageInput{
+		Pending: pending.Ref,
+		Digest:  digest,
+	})
 	require.NoError(t, err)
 
 	return digest
 }
 
-func digestForContent(t *testing.T, content string) cas.Digest {
+func digestForContent(t *testing.T, content string) storage.Digest {
 	t.Helper()
 
 	sum := sha256.Sum256([]byte(content))
-	digest, err := cas.ParseSHA256Digest(hex.EncodeToString(sum[:]))
+	digest, err := storage.ParseSHA256Digest(hex.EncodeToString(sum[:]))
 	require.NoError(t, err)
 
 	return digest
 }
 
-func casTarget(digest cas.Digest) string {
+func casTarget(digest storage.Digest) string {
 	return "/cas/sha256/" + digest.Shard() + "/" + digest.String()
 }

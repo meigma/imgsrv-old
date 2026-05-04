@@ -81,11 +81,11 @@ not create a publication job and it does not receive image bytes directly.
 The client sends bytes to `/api/uploads/tus/` using the tus protocol. The tus
 creation request includes the imgsrv upload session ID in tus metadata; imgsrv
 validates that session and forces the tus upload ID to match it. After tusd
-reports completion, imgsrv claims the local tus file into working storage,
-records an accepted source artifact, and queues a publication job. `GET
-/api/uploads/{upload_session_id}` reports upload-session state and links to the
-job once one exists. It does not hold a request open while validation, hashing,
-fingerprint calculation, CAS promotion, and catalog publication run.
+reports completion, imgsrv copies the local tus file into shared pending
+storage, records an accepted source artifact, and queues a publication job.
+`GET /api/uploads/{upload_session_id}` reports upload-session state and links to
+the job once one exists. It does not hold a request open while validation,
+hashing, fingerprint calculation, CAS publication, and catalog publication run.
 
 `GET /api/jobs/{job_id}` is the generic job lookup surface. For publication
 jobs, the response includes publication-specific identity, accepted source
@@ -93,10 +93,10 @@ metadata, and result details in job-kind-specific data.
 
 Resumable uploads add a durable upload-session boundary before publication
 jobs. A tus upload session is mutable transport state owned by `tusd`; the
-publication job is not created until imgsrv claims a completed upload into its
-working directory and records an accepted source artifact. Tus finish hooks may
-wake imgsrv to attempt that claim, but hooks are not the durable source of truth.
-The same claim path must also be safe to run from startup and periodic
+publication job is not created until imgsrv accepts a completed upload into
+shared pending storage and records an accepted source artifact. Tus finish hooks
+may wake imgsrv to attempt that claim, but hooks are not the durable source of
+truth. The same claim path must also be safe to run from startup and periodic
 reconciliation.
 
 Published images and formats are read back through the direct-download API:
@@ -143,9 +143,9 @@ The publication flow is:
 1. Validate JSON publish metadata.
 2. Create or resume a durable upload session for mutable upload transport.
 3. Let local tusd write image bytes only to local upload scratch.
-4. Claim a completed tus upload into the imgsrv-owned local working directory and
-   record an accepted source artifact with a typed source location.
-5. Compute and record the accepted source digest from the working file.
+4. Accept a completed tus upload into shared pending image storage and record an
+   accepted source artifact with a typed source location.
+5. Compute and record the accepted source digest from the pending image bytes.
 6. If requested, generate the Incus metadata blob and compute the Incus
    fingerprint from metadata plus `qcow2` bytes.
 7. Store finalized blobs in CAS.
@@ -163,15 +163,13 @@ manual cleanup is appropriate.
 The storage boundary is intentionally three-stage: upload sessions are transport
 state, accepted source artifacts are durable internal source state with typed
 locations, and CAS blobs are immutable published-byte storage. Publication code
-should consume accepted source artifacts rather than treating local working
-or upload-backend paths as durable job fields.
+should consume accepted source artifacts rather than treating upload-backend
+paths as durable job fields.
 
-When resumable uploads are enabled, upload sessions and working sources are
-local-filesystem concerns. Remote storage is a publication sink, not the place
-where validation, packaging, or source digesting runs. A deployment may publish
-to local CAS, NFS, S3, or another supported sink after local processing, but v1
-does not mix upload-session processing across `tusd` object backends and imgsrv
-local working state.
+When resumable uploads are enabled, tusd upload scratch remains node-local and
+short-lived. Shared pending images and published CAS objects live in
+`internal/storage.Store`, so a worker/job reads stable storage references rather
+than node-local upload paths.
 
 ## Idempotency And Conflicts
 

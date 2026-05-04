@@ -35,7 +35,7 @@ const (
 	// UploadSessionFinishedUnclaimed means the backend reports a complete upload that no job owns yet.
 	UploadSessionFinishedUnclaimed UploadSessionState = "finished_unclaimed"
 
-	// UploadSessionClaiming means imgsrv is attempting to move the upload into job-owned working storage.
+	// UploadSessionClaiming means imgsrv is accepting the completed upload into shared pending storage.
 	UploadSessionClaiming UploadSessionState = "claiming"
 
 	// UploadSessionClaimed means the upload was claimed into a publication job and accepted source artifact.

@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/catalog"
+	"github.com/meigma/imgsrv/internal/storage"
 )
 
 // Harness provides provider-specific setup and inspection hooks for catalog integration tests.
@@ -147,8 +147,8 @@ func RunCatalogRepositorySuite(t *testing.T, harness Harness) {
 				Format:         catalog.ImageFormatQCOW2,
 				SourceFilename: "disk.qcow2",
 				Location: catalog.SourceLocation{
-					Kind:  catalog.SourceLocationLocalPath,
-					Value: "working/jobs/job_progress/disk.qcow2",
+					Kind:  catalog.SourceLocationPendingImage,
+					Value: "ingress/jobs/job_progress/source.qcow2",
 				},
 				SourceSHA256: mustCatalogDigest(t, "disk"),
 				SizeBytes:    456,
@@ -757,8 +757,8 @@ func testRecordPublicationSourceArtifactInput(
 			Format:         catalog.ImageFormatQCOW2,
 			SourceFilename: "disk.qcow2",
 			Location: catalog.SourceLocation{
-				Kind:  catalog.SourceLocationLocalPath,
-				Value: "working/jobs/" + string(jobID) + "/disk.qcow2",
+				Kind:  catalog.SourceLocationPendingImage,
+				Value: "ingress/jobs/" + string(jobID) + "/source.qcow2",
 			},
 			SourceSHA256: mustCatalogDigest(t, "disk"),
 			SizeBytes:    456,
@@ -903,11 +903,11 @@ func stableKey(value string) string {
 	return regexp.MustCompile(`[^a-zA-Z0-9]+`).ReplaceAllString(value, "_")
 }
 
-func mustCatalogDigest(t *testing.T, content string) cas.Digest {
+func mustCatalogDigest(t *testing.T, content string) storage.Digest {
 	t.Helper()
 
 	sum := sha256.Sum256([]byte(content))
-	digest, err := cas.ParseSHA256Digest(hex.EncodeToString(sum[:]))
+	digest, err := storage.ParseSHA256Digest(hex.EncodeToString(sum[:]))
 	require.NoError(t, err)
 
 	return digest

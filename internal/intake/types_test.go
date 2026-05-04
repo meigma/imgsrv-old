@@ -1,12 +1,15 @@
 package intake
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/meigma/imgsrv/internal/catalog"
+	"github.com/meigma/imgsrv/internal/storage"
 )
 
 func TestUploadSessionValidateRejectsInvalidValues(t *testing.T) {
@@ -94,8 +97,8 @@ func TestClaimUploadSessionWithJobAndSourceInputValidateRejectsMismatchedFormat(
 			Format:         catalog.ImageFormat("raw"),
 			SourceFilename: "disk.raw",
 			Location: catalog.SourceLocation{
-				Kind:  catalog.SourceLocationLocalPath,
-				Value: "/tmp/disk.raw",
+				Kind:  catalog.SourceLocationPendingImage,
+				Value: "ingress/jobs/job_test/source.qcow2",
 			},
 			SourceSHA256: testDigest(t, "raw"),
 			SizeBytes:    1,
@@ -111,14 +114,27 @@ func TestClaimUploadSessionWithJobAndSourceInputValidateRejectsMismatchedFormat(
 
 func testUploadSession() UploadSession {
 	return UploadSession{
-		ID: "upl_test",
-		BackendRef: UploadBackendRef{
-			Kind: UploadBackendMultipart,
-			ID:   "upl_test",
-		},
-		State:     UploadSessionUploading,
-		Intent:    testIntent(),
-		ExpiresAt: testTime().Add(time.Hour),
+		ID:         "upl_test",
+		BackendRef: testBackendRef("upl_test"),
+		State:      UploadSessionUploading,
+		Intent:     testIntent(),
+		ExpiresAt:  testTime().Add(time.Hour),
+	}
+}
+
+func testClaimingSession(id UploadSessionID) UploadSession {
+	session := testUploadSession()
+	session.ID = id
+	session.BackendRef = testBackendRef(id)
+	session.State = UploadSessionClaiming
+
+	return session
+}
+
+func testBackendRef(id UploadSessionID) UploadBackendRef {
+	return UploadBackendRef{
+		Kind: UploadBackendMultipart,
+		ID:   string(id),
 	}
 }
 
@@ -142,4 +158,14 @@ func testIdentity() catalog.VariantIdentity {
 
 func testTime() time.Time {
 	return time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC)
+}
+
+func testDigest(t *testing.T, content string) storage.Digest {
+	t.Helper()
+
+	sum := sha256.Sum256([]byte(content))
+	digest, err := storage.ParseSHA256Digest(hex.EncodeToString(sum[:]))
+	require.NoError(t, err)
+
+	return digest
 }

@@ -9,9 +9,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/meigma/imgsrv/internal/cas"
 	"github.com/meigma/imgsrv/internal/catalog"
+	"github.com/meigma/imgsrv/internal/storage"
 )
+
+var errUnexpectedStoreCall = errors.New("unexpected storage call")
 
 func TestReconcilerClaimsFinishedSessionsAndAbandonsExpiredUploads(t *testing.T) {
 	repo := newFakeRepository(
@@ -21,10 +23,10 @@ func TestReconcilerClaimsFinishedSessionsAndAbandonsExpiredUploads(t *testing.T)
 		testExpiredUploadingSession("upl_expired"),
 	)
 	backend := &fakeBackend{}
-	claimer := &fakeClaimer{}
+	imageStore := &fakeStorageStore{}
 	reconciler, err := NewReconciler(ReconcilerOptions{
 		Repository: repo,
-		Claimer:    claimer,
+		Store:      imageStore,
 		Backends: map[UploadBackendKind]UploadBackend{
 			UploadBackendMultipart: backend,
 			UploadBackendTus:       &fakeBackend{},
@@ -43,24 +45,24 @@ func TestReconcilerClaimsFinishedSessionsAndAbandonsExpiredUploads(t *testing.T)
 	assert.Equal(t, UploadSessionClaimed, repo.sessions["upl_finished"].State)
 	assert.Equal(t, UploadSessionClaimed, repo.sessions["upl_claiming"].State)
 	assert.Equal(t, 2, backend.calls)
-	assert.Equal(t, 2, claimer.calls)
+	assert.Equal(t, 2, imageStore.acceptCalls)
 }
 
-func TestReconcilerRetriesAfterBackendOrClaimFailure(t *testing.T) {
+func TestReconcilerRetriesAfterBackendOrStorageFailure(t *testing.T) {
 	tests := []struct {
 		name    string
 		backend *fakeBackend
-		claimer *fakeClaimer
+		store   *fakeStorageStore
 	}{
 		{
 			name:    "backend failure",
 			backend: &fakeBackend{err: errors.New("backend unavailable")},
-			claimer: &fakeClaimer{},
+			store:   &fakeStorageStore{},
 		},
 		{
-			name:    "claim failure",
+			name:    "storage failure",
 			backend: &fakeBackend{},
-			claimer: &fakeClaimer{err: errors.New("claim unavailable")},
+			store:   &fakeStorageStore{err: errors.New("storage unavailable")},
 		},
 	}
 
@@ -69,7 +71,7 @@ func TestReconcilerRetriesAfterBackendOrClaimFailure(t *testing.T) {
 			repo := newFakeRepository(testFinishedSession("upl_retry"))
 			reconciler, err := NewReconciler(ReconcilerOptions{
 				Repository: repo,
-				Claimer:    test.claimer,
+				Store:      test.store,
 				Backends: map[UploadBackendKind]UploadBackend{
 					UploadBackendMultipart: test.backend,
 					UploadBackendTus:       &fakeBackend{},
@@ -92,10 +94,10 @@ func TestReconcilerRetriesAfterBackendOrClaimFailure(t *testing.T) {
 func TestReconcilerClaimsExpiredCompletedTusUploadBeforeAbandoning(t *testing.T) {
 	repo := newFakeRepository(testExpiredTusUploadingSession("upl_tus_expired"))
 	backend := &fakeBackend{}
-	claimer := &fakeClaimer{}
+	imageStore := &fakeStorageStore{}
 	reconciler, err := NewReconciler(ReconcilerOptions{
 		Repository: repo,
-		Claimer:    claimer,
+		Store:      imageStore,
 		Backends: map[UploadBackendKind]UploadBackend{
 			UploadBackendMultipart: &fakeBackend{},
 			UploadBackendTus:       backend,
@@ -112,7 +114,7 @@ func TestReconcilerClaimsExpiredCompletedTusUploadBeforeAbandoning(t *testing.T)
 	assert.Equal(t, 0, result.Abandoned)
 	assert.Equal(t, UploadSessionClaimed, repo.sessions["upl_tus_expired"].State)
 	assert.Equal(t, 2, backend.calls)
-	assert.Equal(t, 1, claimer.calls)
+	assert.Equal(t, 1, imageStore.acceptCalls)
 }
 
 func TestReconcilerAbandonsExpiredIncompleteTusUpload(t *testing.T) {
@@ -120,7 +122,7 @@ func TestReconcilerAbandonsExpiredIncompleteTusUpload(t *testing.T) {
 	backend := &fakeBackend{err: ErrUploadIncomplete}
 	reconciler, err := NewReconciler(ReconcilerOptions{
 		Repository: repo,
-		Claimer:    &fakeClaimer{},
+		Store:      &fakeStorageStore{},
 		Backends: map[UploadBackendKind]UploadBackend{
 			UploadBackendMultipart: &fakeBackend{},
 			UploadBackendTus:       backend,
@@ -144,7 +146,7 @@ func TestReconcilerCleansBackendAfterClaim(t *testing.T) {
 	backend := &fakeBackend{}
 	reconciler, err := NewReconciler(ReconcilerOptions{
 		Repository: repo,
-		Claimer:    &fakeClaimer{},
+		Store:      &fakeStorageStore{},
 		Backends: map[UploadBackendKind]UploadBackend{
 			UploadBackendMultipart: backend,
 			UploadBackendTus:       &fakeBackend{},
@@ -160,9 +162,36 @@ func TestReconcilerCleansBackendAfterClaim(t *testing.T) {
 	assert.Equal(t, 1, backend.cleanupCalls)
 }
 
+func TestReconcilerDeletesPendingImageAndAbandonsOnActivePublicationConflict(t *testing.T) {
+	repo := newFakeRepository(testFinishedSession("upl_active_conflict"))
+	repo.claimErr = catalog.ErrActivePublication
+	backend := &fakeBackend{}
+	imageStore := &fakeStorageStore{}
+	reconciler, err := NewReconciler(ReconcilerOptions{
+		Repository: repo,
+		Store:      imageStore,
+		Backends: map[UploadBackendKind]UploadBackend{
+			UploadBackendMultipart: backend,
+			UploadBackendTus:       &fakeBackend{},
+		},
+		NewJobID: sequentialJobIDs(),
+	})
+	require.NoError(t, err)
+
+	result, err := reconciler.RunOnce(context.Background(), testTime())
+
+	require.NoError(t, err)
+	assert.Equal(t, 0, result.Claimed)
+	assert.Equal(t, 1, result.Abandoned)
+	assert.Equal(t, UploadSessionAbandoned, repo.sessions["upl_active_conflict"].State)
+	assert.Equal(t, 1, imageStore.deleteCalls)
+	assert.Equal(t, 1, backend.cleanupCalls)
+}
+
 type fakeRepository struct {
 	sessions map[UploadSessionID]UploadSession
 	claims   []ClaimUploadSessionWithJobAndSourceInput
+	claimErr error
 }
 
 func newFakeRepository(sessions ...UploadSession) *fakeRepository {
@@ -225,6 +254,9 @@ func (repo *fakeRepository) ClaimUploadSessionWithJobAndSource(
 	_ context.Context,
 	input ClaimUploadSessionWithJobAndSourceInput,
 ) (catalog.PublicationJob, error) {
+	if repo.claimErr != nil {
+		return catalog.PublicationJob{}, repo.claimErr
+	}
 	session := repo.sessions[input.SessionID]
 	session.State = UploadSessionClaimed
 	session.JobID = input.Job.ID
@@ -289,26 +321,6 @@ func (backend *fakeBackend) CleanupUpload(_ context.Context, _ UploadBackendRef)
 	return backend.cleanupErr
 }
 
-type fakeClaimer struct {
-	err   error
-	calls int
-}
-
-func (claimer *fakeClaimer) Claim(_ context.Context, input ClaimSourceInput) (WorkingSource, error) {
-	claimer.calls++
-	if claimer.err != nil {
-		return WorkingSource{}, claimer.err
-	}
-
-	return WorkingSource{
-		Path:      LocalWorkingPath("/working/jobs/" + string(input.JobID) + "/disk.qcow2"),
-		Filename:  "disk.qcow2",
-		Format:    input.Session.Intent.Format,
-		Digest:    cas.Digest("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
-		SizeBytes: input.Completed.SizeBytes,
-	}, nil
-}
-
 func sequentialJobIDs() NewJobIDFunc {
 	next := 0
 
@@ -317,6 +329,81 @@ func sequentialJobIDs() NewJobIDFunc {
 
 		return catalog.JobID("job_reconcile_" + string(rune('0'+next))), nil
 	}
+}
+
+type fakeStorageStore struct {
+	err         error
+	acceptCalls int
+	deleteCalls int
+}
+
+func (store *fakeStorageStore) AcceptUploadedImage(
+	_ context.Context,
+	input storage.AcceptUploadedImageInput,
+) (storage.PendingImage, error) {
+	store.acceptCalls++
+	if store.err != nil {
+		return storage.PendingImage{}, store.err
+	}
+	if err := input.Uploaded.Validate(); err != nil {
+		return storage.PendingImage{}, err
+	}
+	ref, err := storage.PendingImageRefForJob(input.JobID)
+	if err != nil {
+		return storage.PendingImage{}, err
+	}
+
+	return storage.PendingImage{
+		Ref:       ref,
+		Digest:    storage.Digest("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+		SizeBytes: 10,
+		Key:       ref.Key(),
+	}, nil
+}
+
+func (store *fakeStorageStore) OpenPendingImage(
+	context.Context,
+	storage.PendingImageRef,
+) (storage.ImageReader, storage.PendingImage, error) {
+	return nil, storage.PendingImage{}, errUnexpectedStoreCall
+}
+
+func (store *fakeStorageStore) StatPendingImage(
+	context.Context,
+	storage.PendingImageRef,
+) (storage.PendingImage, error) {
+	return storage.PendingImage{}, errUnexpectedStoreCall
+}
+
+func (store *fakeStorageStore) PublishPendingImage(
+	context.Context,
+	storage.PublishPendingImageInput,
+) (storage.PublishedImage, error) {
+	return storage.PublishedImage{}, errUnexpectedStoreCall
+}
+
+func (store *fakeStorageStore) OpenPublishedImage(
+	context.Context,
+	storage.Digest,
+) (storage.ImageReader, storage.PublishedImage, error) {
+	return nil, storage.PublishedImage{}, errUnexpectedStoreCall
+}
+
+func (store *fakeStorageStore) StatPublishedImage(
+	context.Context,
+	storage.Digest,
+) (storage.PublishedImage, error) {
+	return storage.PublishedImage{}, errUnexpectedStoreCall
+}
+
+func (store *fakeStorageStore) DeletePendingImage(context.Context, storage.PendingImageRef) error {
+	store.deleteCalls++
+
+	return nil
+}
+
+func (store *fakeStorageStore) Close() error {
+	return nil
 }
 
 func testFinishedSession(id UploadSessionID) UploadSession {

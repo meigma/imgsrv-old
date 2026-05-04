@@ -5,7 +5,6 @@ package integration
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -69,8 +68,9 @@ func TestUploadFlowClaimsSourceArtifact(t *testing.T) {
 	assert.Equal(t, "disk.qcow2", source.SourceFilename)
 	assert.Equal(t, int64(len(sourceBytes)), source.SizeBytes)
 	assert.Equal(t, expectedSHA256(sourceBytes), source.SourceSHA256.String())
-	sourcePath := inspector.assertWorkingSource(t, source, sourceBytes)
-	assert.Equal(t, "disk.qcow2", filepath.Base(sourcePath))
+	sourcePath := inspector.assertPendingSource(t, source, sourceBytes)
+	assert.Equal(t, "ingress/jobs/"+status.JobID+"/source.qcow2", source.Location.Value)
+	assert.Contains(t, sourcePath, source.Location.Value)
 
 	inspector.assertTusUploadCleaned(t, created.UploadSessionID)
 	inspector.assertNoCASBlobs(t)

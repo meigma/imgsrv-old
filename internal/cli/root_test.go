@@ -95,21 +95,41 @@ func TestStartCommandRejectsInvalidDataDirBeforeStartingServer(t *testing.T) {
 	err := rootCommand.ExecuteContext(context.Background())
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "open cas")
+	assert.Contains(t, err.Error(), "open storage")
 	assert.NotContains(t, err.Error(), "start api server")
 }
 
-func TestStartCommandRejectsInvalidCASDirBeforeStartingServer(t *testing.T) {
-	dataDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "cas"), []byte("not a directory"), 0o600))
+func TestStartCommandRejectsInvalidPublishedStorageDirBeforeStartingServer(t *testing.T) {
+	storageDir := filepath.Join(t.TempDir(), "not-a-directory")
+	require.NoError(t, os.WriteFile(storageDir, []byte("not a directory"), 0o600))
 
 	rootCommand := newRootCommandWithFakeCatalogStore()
-	rootCommand.SetArgs([]string{"start", "--data-dir", dataDir, "--listen", "127.0.0.1:-1"})
+	rootCommand.SetArgs([]string{
+		"start",
+		"--data-dir", t.TempDir(),
+		"--storage-dir", storageDir,
+		"--listen", "127.0.0.1:-1",
+	})
 
 	err := rootCommand.ExecuteContext(context.Background())
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "open cas")
+	assert.Contains(t, err.Error(), "open storage")
+	assert.NotContains(t, err.Error(), "start api server")
+}
+
+func TestStartCommandReadsStorageDirFromEnvironment(t *testing.T) {
+	storageDir := filepath.Join(t.TempDir(), "not-a-directory")
+	require.NoError(t, os.WriteFile(storageDir, []byte("not a directory"), 0o600))
+	t.Setenv("IMGSRV_STORAGE_DIR", storageDir)
+
+	rootCommand := newRootCommandWithFakeCatalogStore()
+	rootCommand.SetArgs([]string{"start", "--data-dir", t.TempDir(), "--listen", "127.0.0.1:-1"})
+
+	err := rootCommand.ExecuteContext(context.Background())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "open storage")
 	assert.NotContains(t, err.Error(), "start api server")
 }
 
@@ -130,20 +150,6 @@ func TestStartCommandRejectsNegativeMaxUploadBytesBeforeStartingServer(t *testin
 	assert.NotContains(t, err.Error(), "start api server")
 }
 
-func TestStartCommandReadsCASBlobURLFromEnvironment(t *testing.T) {
-	t.Setenv("IMGSRV_CAS_BLOB_URL", "unknown://bucket")
-
-	rootCommand := newRootCommandWithFakeCatalogStore()
-	rootCommand.SetArgs([]string{"start", "--data-dir", t.TempDir(), "--listen", "127.0.0.1:-1"})
-
-	err := rootCommand.ExecuteContext(context.Background())
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "open cas")
-	assert.Contains(t, err.Error(), "unknown://bucket")
-	assert.NotContains(t, err.Error(), "start api server")
-}
-
 func TestStartCommandReadsDataDirFromEnvironment(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "not-a-directory")
 	require.NoError(t, os.WriteFile(dataDir, []byte("not a directory"), 0o600))
@@ -155,7 +161,7 @@ func TestStartCommandReadsDataDirFromEnvironment(t *testing.T) {
 	err := rootCommand.ExecuteContext(context.Background())
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "open cas")
+	assert.Contains(t, err.Error(), "open storage")
 	assert.NotContains(t, err.Error(), "start api server")
 }
 

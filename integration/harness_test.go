@@ -26,12 +26,14 @@ import (
 
 const (
 	containerDataDir    = "/data"
+	containerStorageDir = "/storage"
 	containerListenPort = "8080/tcp"
 )
 
 type environment struct {
 	BaseURL          string
 	DataDir          string
+	StorageDir       string
 	PostgresURL      string
 	appContainerArgs []string
 	appCustomizers   []testcontainers.ContainerCustomizer
@@ -47,7 +49,8 @@ func newEnvironment(t *testing.T, options ...environmentOption) *environment {
 	ctx := context.Background()
 	binaryPath := buildImgSrvBinary(t)
 	env := &environment{
-		DataDir: t.TempDir(),
+		DataDir:    t.TempDir(),
+		StorageDir: t.TempDir(),
 	}
 	for _, option := range options {
 		option(env)
@@ -60,6 +63,8 @@ func newEnvironment(t *testing.T, options ...environmentOption) *environment {
 		"0.0.0.0:8080",
 		"--data-dir",
 		containerDataDir,
+		"--storage-dir",
+		containerStorageDir,
 		"--metrics-listen=",
 		"--log-format",
 		"json",
@@ -81,6 +86,10 @@ func newEnvironment(t *testing.T, options ...environmentOption) *environment {
 			testcontainers.BindMount(
 				env.DataDir,
 				testcontainers.ContainerMountTarget(containerDataDir),
+			),
+			testcontainers.BindMount(
+				env.StorageDir,
+				testcontainers.ContainerMountTarget(containerStorageDir),
 			),
 		),
 		testcontainers.WithConfigModifier(func(config *dockercontainer.Config) {
@@ -172,6 +181,8 @@ func (env *environment) reset(t *testing.T) {
 
 	require.NoError(t, os.RemoveAll(env.DataDir))
 	require.NoError(t, os.MkdirAll(env.DataDir, 0o700))
+	require.NoError(t, os.RemoveAll(env.StorageDir))
+	require.NoError(t, os.MkdirAll(env.StorageDir, 0o700))
 }
 
 func (env *environment) stop(t *testing.T) {
@@ -224,8 +235,21 @@ func (env *environment) hostPath(containerPath string) string {
 	if containerPath == containerDataDir {
 		return env.DataDir
 	}
+	if containerPath == containerStorageDir {
+		return env.StorageDir
+	}
+	if strings.HasPrefix(containerPath, containerStorageDir+"/") {
+		return filepath.Join(
+			env.StorageDir,
+			filepath.FromSlash(strings.TrimPrefix(containerPath, containerStorageDir+"/")),
+		)
+	}
 
 	return filepath.Join(env.DataDir, filepath.FromSlash(strings.TrimPrefix(containerPath, containerDataDir+"/")))
+}
+
+func (env *environment) hostStoragePath(key string) string {
+	return filepath.Join(env.StorageDir, filepath.FromSlash(key))
 }
 
 func buildImgSrvBinary(t *testing.T) string {

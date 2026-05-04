@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/meigma/imgsrv/internal/cas"
+	"github.com/meigma/imgsrv/internal/storage"
 )
 
 // IncusMaterialization describes an Incus simplestreams projection for a qcow2 format.
@@ -16,10 +16,10 @@ type IncusMaterialization struct {
 	ImageFormatID ImageVariantFormatID
 
 	// MetadataBlobDigest is the CAS blob digest for the generated Incus metadata tarball.
-	MetadataBlobDigest cas.Digest
+	MetadataBlobDigest storage.Digest
 
 	// MetadataSourceSHA256 is the digest of the generated Incus metadata tarball bytes.
-	MetadataSourceSHA256 cas.Digest
+	MetadataSourceSHA256 storage.Digest
 
 	// MetadataSizeBytes is the generated Incus metadata tarball size in bytes.
 	MetadataSizeBytes int64

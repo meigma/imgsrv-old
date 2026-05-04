@@ -48,11 +48,10 @@ format, current status, expiration, and the publication job created after the
 completed upload is claimed.
 
 The upload backend owns mutable upload bytes under the local upload directory.
-imgsrv owns the working directory. Claiming a finished upload moves or links the
-completed upload into the working directory, validates that local source, records
-an accepted source artifact, and queues the publication job. The claim operation
-must be idempotent so a tus finish hook, startup recovery, and periodic
-reconciliation can all call it safely.
+Claiming a finished upload copies the completed upload into shared pending
+storage, records an accepted source artifact, and queues the publication job.
+The claim operation must be idempotent so a tus finish hook, startup recovery,
+and periodic reconciliation can all call it safely.
 
 Conceptual upload-session states are:
 
@@ -63,10 +62,10 @@ Conceptual upload-session states are:
 - `abandoned`
 
 The implementation encodes this boundary as imgsrv-owned upload-session,
-backend-reference, completed-upload, working-source, and accepted-source-artifact
-types. The local tusd transport adapter produces completed uploads, but it does
-not write catalog jobs directly and does not expose backend-owned paths as
-durable publication state.
+backend-reference, completed-upload, shared pending-image, and
+accepted-source-artifact types. The local tusd transport adapter produces
+completed uploads, but it does not write catalog jobs directly and does not
+expose backend-owned paths as durable publication state.
 
 ## Startup Recovery
 
@@ -75,10 +74,11 @@ is I/O-heavy and may be interrupted, job state must be durable enough for startu
 recovery.
 
 On startup, the service should inspect incomplete upload sessions and incomplete
-jobs. Finished-but-unclaimed uploads are claimed into working sources and queued
-as publication jobs. Incomplete jobs are resumed or marked stale as failed. The
-goal is architectural consistency: restart must not expose half-published images
-or permanently hide the fact that a received upload did not finish.
+jobs. Finished-but-unclaimed uploads are accepted into shared pending storage and
+queued as publication jobs. Incomplete jobs are resumed or marked stale as
+failed. The goal is architectural consistency: restart must not expose
+half-published images or permanently hide the fact that a received upload did
+not finish.
 
 Recovery uses the same source-of-truth boundaries as normal publication:
 
@@ -164,8 +164,8 @@ The v1 architecture deliberately starts with:
 - an in-process upload reconciler
 - one active publication by default
 - PostgreSQL catalog and job state
-- local accepted source artifacts and imgsrv's local filesystem CAS on one data
-  volume by default
+- node-local tus scratch and a separately configurable shared filesystem storage
+  root for pending source artifacts and published CAS bytes
 - server-mediated direct downloads, with optional backend redirects
 
 Separate worker services, distributed queues, richer policy, and broader

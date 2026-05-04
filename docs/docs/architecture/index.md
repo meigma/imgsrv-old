@@ -32,7 +32,7 @@ imgsvr
     +-- read/write --> data volume
                        |
                        +-- uploads/tus/...
-                       +-- working/jobs/...
+                       +-- ingress/jobs/...
                        +-- cas/sha256/...
 
 download client
@@ -52,15 +52,13 @@ imgsvr
 ```
 
 `imgsvr` owns the publication decision. It tracks durable upload sessions,
-claims completed uploads into local working sources, computes format digests,
-generates Incus metadata and fingerprints when requested, writes blobs to the
-configured sink, commits catalog state, generates simplestreams metadata, and
-serves artifact bytes through application-controlled download paths.
-The application CAS storage contract is `internal/cas.Store`; the default
-deployment uses imgsrv's custom local filesystem adapter under the data volume.
-Explicit `--cas-blob-url` deployments can opt into Go CDK blob backends, but
-object-store support needs backend-specific integration tests before it is a
-documented production commitment.
+copies completed uploads into shared pending image storage, computes format
+digests, generates Incus metadata and fingerprints when requested, publishes
+immutable bytes under the CAS namespace, commits catalog state, generates
+simplestreams metadata, and serves artifact bytes through
+application-controlled download paths. The application storage contract is
+`internal/storage.Store`; the current runtime adapter is filesystem-backed under
+the data volume.
 
 An edge proxy may still terminate TLS and route traffic to `imgsvr`, but CAS
 serving outside the application is not part of the product contract. Blob
@@ -115,7 +113,7 @@ support are future evolution points, not v1 requirements.
 - [Catalog And Storage Architecture](./catalog-and-storage.md)
   describes release identity, immutable release versions and variants, aliases,
   stored formats, materializations, tombstone delete, catalog state, upload
-  scratch, working sources, and sink layout.
+  scratch, pending source images, and published CAS layout.
 - [Direct Download Architecture](./direct-download.md)
   describes semantic image lookup, format metadata, download URLs, direct
   streaming, backend redirects, and the relationship between API downloads and
